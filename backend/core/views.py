@@ -21,12 +21,16 @@ from .models import (
     HorarioProfessor,
     ExcecaoDisponibilidade,
     RecorrenciaAula,
+    Turma,
+    FrequenciaAula,
 )
 from .serializers import (
     AulaSerializer,
     HorarioProfessorSerializer,
     ExcecaoDisponibilidadeSerializer,
     RecorrenciaAulaSerializer,
+    TurmaSerializer,
+    FrequenciaAulaSerializer,
 )
 
 
@@ -489,6 +493,47 @@ class ExcecaoDisponibilidadeViewSet(viewsets.ModelViewSet):
         return queryset
 
 
+class TurmaViewSet(viewsets.ModelViewSet):
+    serializer_class = TurmaSerializer
+    queryset = Turma.objects.select_related('curso', 'horario__professor').prefetch_related('alunos')
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        for campo in ('curso', 'horario__professor', 'alunos'):
+            parametro = {'horario__professor': 'professor', 'alunos': 'aluno'}.get(campo, campo)
+            valor = self.request.query_params.get(parametro)
+            if valor:
+                queryset = queryset.filter(**{campo: valor})
+        ativo = self.request.query_params.get('ativo')
+        if ativo in ('true', 'false'):
+            queryset = queryset.filter(ativo=(ativo == 'true'))
+        return queryset.distinct()
+
+    def perform_destroy(self, instance):
+        instance.ativo = False
+        instance.save(update_fields=['ativo'])
+
+
+class FrequenciaAulaViewSet(viewsets.ReadOnlyModelViewSet):
+    serializer_class = FrequenciaAulaSerializer
+    queryset = FrequenciaAula.objects.select_related('aula', 'aluno')
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        for campo in ('aula', 'aluno'):
+            valor = self.request.query_params.get(campo)
+            if valor:
+                queryset = queryset.filter(**{campo: valor})
+        return queryset
+
+    def partial_update(self, request, *args, **kwargs):
+        frequencia = self.get_object()
+        serializer = self.get_serializer(frequencia, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+
 class AulaPaginacao(PageNumberPagination):
     page_size = 20
     page_size_query_param = 'page_size'
@@ -504,8 +549,8 @@ class AulaViewSet(viewsets.ModelViewSet):
             'aluno',
             'professor',
             'curso',
-            'horario',
-        ).all()
+            'horario', 'turma',
+        ).prefetch_related('frequencias__aluno').all()
 
         parametros = self.request.query_params
         professor_id = parametros.get('professor')
@@ -519,7 +564,14 @@ class AulaViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(professor_id=professor_id)
 
         if aluno_id:
-            queryset = queryset.filter(aluno_id=aluno_id)
+            queryset = queryset.filter(Q(aluno_id=aluno_id) | Q(frequencias__aluno_id=aluno_id)).distinct()
+
+        turma_id = parametros.get('turma')
+        if turma_id:
+            queryset = queryset.filter(turma_id=turma_id)
+        modalidade = parametros.get('modalidade')
+        if modalidade in ('individual', 'turma'):
+            queryset = queryset.filter(turma__isnull=(modalidade == 'individual'))
 
         if data:
             data_validada = parse_date(data)
@@ -612,6 +664,10 @@ def disponibilidade_professor(request):
     data_texto = request.query_params.get('data')
     tipo = request.query_params.get('tipo', 'regular')
     aluno_id = request.query_params.get('aluno')
+    turma_id = request.query_params.get('turma')
+
+    if aluno_id and turma_id:
+        return Response({'erro': 'Informe aluno ou turma, não ambos.'}, status=400)
 
     if not professor_id or not data_texto:
         return Response(
@@ -653,6 +709,16 @@ def disponibilidade_professor(request):
             )
     else:
         aluno = None
+
+    turma = None
+    participantes = [aluno.pk] if aluno else []
+    if turma_id:
+        turma = get_object_or_404(Turma, pk=turma_id, ativo=True)
+        if turma.horario.professor_id != professor.pk:
+            return Response({'erro': 'Professor não corresponde à turma.'}, status=400)
+        participantes = list(turma.alunos.filter(ativo=True, curso=turma.curso).values_list('id', flat=True))
+        if len(participantes) < 2:
+            return Response([])
 
     dias = ['seg', 'ter', 'qua', 'qui', 'sex', 'sab']
     dia_semana = dias[data_aula.weekday()] if data_aula.weekday() < 6 else None
@@ -703,6 +769,8 @@ def disponibilidade_professor(request):
     resultado = []
 
     for hora_inicio, horario_id in sorted(candidatos.items()):
+        if turma and horario_id != turma.horario_id:
+            continue
         inicio_dt = datetime.combine(
             data_aula, hora_inicio
         )
@@ -733,8 +801,8 @@ def disponibilidade_professor(request):
         ).exists()
 
         conflito_aluno = (
-            conflitos.filter(aluno=aluno).exists()
-            if aluno else False
+            conflitos.filter(Q(aluno_id__in=participantes) | Q(frequencias__aluno_id__in=participantes)).exists()
+            if participantes else False
         )
 
         if conflito_professor or conflito_aluno:
@@ -763,14 +831,17 @@ class RecorrenciaAulaViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = RecorrenciaAula.objects.select_related(
-            'aluno', 'aluno__curso', 'horario', 'horario__professor'
+            'aluno', 'aluno__curso', 'turma', 'turma__curso', 'horario', 'horario__professor'
         ).all()
         aluno_id = self.request.query_params.get('aluno')
         professor_id = self.request.query_params.get('professor')
         ativo = self.request.query_params.get('ativo')
 
         if aluno_id:
-            queryset = queryset.filter(aluno_id=aluno_id)
+            queryset = queryset.filter(Q(aluno_id=aluno_id) | Q(turma__alunos__id=aluno_id)).distinct()
+        turma_id = self.request.query_params.get('turma')
+        if turma_id:
+            queryset = queryset.filter(turma_id=turma_id)
         if professor_id:
             queryset = queryset.filter(horario__professor_id=professor_id)
         if ativo in ('true', 'false'):

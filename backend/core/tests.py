@@ -446,3 +446,109 @@ class StatusMensalidadeTests(APITestCase):
         mensalidade.refresh_from_db()
         self.assertEqual(mensalidade.status, 'atrasado')
         self.assertTrue(aluno.ativo)
+
+
+class TurmaAulaTests(APITestCase):
+    def setUp(self):
+        from .models import Turma
+        self.curso = Curso.objects.create(nome='Violão')
+        self.professor = Professor.objects.create(nome='Professor')
+        self.professor.cursos.add(self.curso)
+        self.horario = HorarioProfessor.objects.create(professor=self.professor, dia_semana='seg', horario=time(14))
+        self.alunos = [Aluno.objects.create(
+            nome=f'Aluno {i}', curso=self.curso, data_nascimento=date(2000, 1, 1),
+            telefone='21999999999', endereco='Rua', valor_mensalidade='190.00',
+            dia_vencimento=10,
+        ) for i in range(3)]
+        self.turma = Turma.objects.create(nome='Violão coletivo', curso=self.curso, horario=self.horario)
+        self.turma.alunos.set(self.alunos[:2])
+        self.payload = {
+            'turma': self.turma.pk, 'professor': self.professor.pk,
+            'curso': self.curso.pk, 'horario': self.horario.pk,
+            'data': '2026-11-02', 'hora_inicio': '14:00',
+            'tipo': 'regular', 'status': 'agendada',
+        }
+
+    def criar_aula(self):
+        resposta = self.client.post(reverse('aula-list'), self.payload, format='json')
+        self.assertEqual(resposta.status_code, 201, resposta.data)
+        return resposta.data
+
+    def test_turma_cria_uma_aula_com_frequencia_por_aluno(self):
+        dados = self.criar_aula()
+        self.assertEqual(Aula.objects.count(), 1)
+        self.assertEqual(dados['modalidade'], 'turma')
+        self.assertIsNone(dados['aluno'])
+        self.assertEqual(len(dados['frequencias']), 2)
+        self.assertEqual(self.alunos[0].modalidade, 'turma')
+        self.assertEqual(self.alunos[2].modalidade, 'individual')
+
+    def test_frequencia_individual_e_historico_da_turma(self):
+        dados = self.criar_aula()
+        frequencia = dados['frequencias'][0]
+        resposta = self.client.patch(reverse('frequencia-aula-detail', args=[frequencia['id']]), {'status': 'falta'}, format='json')
+        self.assertEqual(resposta.status_code, 200, resposta.data)
+        self.turma.alunos.set(self.alunos[1:])
+        aula = Aula.objects.get(pk=dados['id'])
+        self.assertEqual(aula.frequencias.count(), 2)
+        self.assertEqual(aula.frequencias.get(pk=frequencia['id']).status, 'falta')
+        self.assertFalse(aula.frequencias.filter(aluno=self.alunos[2]).exists())
+
+    def test_conflito_professor_com_turma(self):
+        self.criar_aula()
+        payload = {**self.payload, 'turma': None, 'aluno': self.alunos[2].pk}
+        resposta = self.client.post(reverse('aula-list'), payload, format='json')
+        self.assertEqual(resposta.status_code, 400)
+
+    def test_conflito_participante_com_outro_professor(self):
+        self.criar_aula()
+        outro = Professor.objects.create(nome='Outro')
+        outro.cursos.add(self.curso)
+        horario = HorarioProfessor.objects.create(professor=outro, dia_semana='seg', horario=time(14))
+        payload = {**self.payload, 'turma': None, 'aluno': self.alunos[0].pk,
+                   'professor': outro.pk, 'horario': horario.pk}
+        resposta = self.client.post(reverse('aula-list'), payload, format='json')
+        self.assertEqual(resposta.status_code, 400)
+        resposta = self.client.get(reverse('disponibilidade-professor'), {
+            'professor': outro.pk, 'aluno': self.alunos[0].pk, 'data': '2026-11-02',
+        })
+        self.assertEqual(resposta.data, [])
+
+    def test_filtra_aula_coletiva_por_participante(self):
+        dados = self.criar_aula()
+        resposta = self.client.get(reverse('aula-list'), {'aluno': self.alunos[0].pk})
+        self.assertEqual([a['id'] for a in resposta.data], [dados['id']])
+
+    def test_recorrencia_coletiva_idempotente_com_cortesia(self):
+        resposta = self.client.post(reverse('recorrencia-aula-list'), {
+            'turma': self.turma.pk, 'horario': self.horario.pk,
+            'data_inicio': '2026-11-01',
+        }, format='json')
+        self.assertEqual(resposta.status_code, 201, resposta.data)
+        url = reverse('gerar-aulas-recorrentes')
+        resposta = self.client.post(url, {'mes': '2026-11'}, format='json')
+        self.assertEqual(resposta.status_code, 201, resposta.data)
+        self.assertEqual(resposta.data['aulas_criadas'], 5)
+        self.assertEqual(Aula.objects.filter(turma=self.turma, cortesia=True).count(), 1)
+        self.assertEqual(sum(a.frequencias.count() for a in Aula.objects.all()), 10)
+        resposta = self.client.post(url, {'mes': '2026-11'}, format='json')
+        self.assertEqual(resposta.data['aulas_criadas'], 0)
+
+    def test_rejeita_turma_com_aluno_de_outro_curso(self):
+        self.alunos[2].curso = Curso.objects.create(nome='Piano')
+        self.alunos[2].save(update_fields=['curso'])
+        resposta = self.client.patch(reverse('turma-detail', args=[self.turma.pk]), {
+            'alunos': [self.alunos[0].pk, self.alunos[2].pk],
+        }, format='json')
+        self.assertEqual(resposta.status_code, 400)
+
+    def test_rejeita_aula_com_aluno_e_turma(self):
+        resposta = self.client.post(reverse('aula-list'), {
+            **self.payload, 'aluno': self.alunos[0].pk,
+        }, format='json')
+        self.assertEqual(resposta.status_code, 400)
+
+    def test_rejeita_turma_com_um_participante(self):
+        self.turma.alunos.set(self.alunos[:1])
+        resposta = self.client.post(reverse('aula-list'), self.payload, format='json')
+        self.assertEqual(resposta.status_code, 400)

@@ -57,10 +57,14 @@ def gerar_aulas_recorrentes(mes_referencia):
             data_inicio__lte=ultimo_dia_mes,
         ).filter(
             models.Q(data_fim__isnull=True) | models.Q(data_fim__gte=primeiro_dia)
-        ).select_related('aluno', 'aluno__curso', 'horario', 'horario__professor')
+        ).select_related('aluno', 'aluno__curso', 'turma', 'turma__curso', 'horario', 'horario__professor')
 
         for recorrencia in recorrencias:
-            if not recorrencia.aluno.ativo or not recorrencia.horario.ativo:
+            if not recorrencia.horario.ativo or not recorrencia.horario.professor.ativo:
+                continue
+            if recorrencia.aluno_id and not recorrencia.aluno.ativo:
+                continue
+            if recorrencia.turma_id and not recorrencia.turma.ativo:
                 continue
 
             dia_semana = recorrencia.horario.get_dia_semana_display()
@@ -87,8 +91,9 @@ def gerar_aulas_recorrentes(mes_referencia):
 
                 payload = {
                     'aluno': recorrencia.aluno_id,
+                    'turma': recorrencia.turma_id,
                     'professor': recorrencia.horario.professor_id,
-                    'curso': recorrencia.aluno.curso_id,
+                    'curso': (recorrencia.aluno or recorrencia.turma).curso_id,
                     'horario': recorrencia.horario_id,
                     'data': data_aula.isoformat(),
                     'hora_inicio': recorrencia.horario.horario.isoformat(),

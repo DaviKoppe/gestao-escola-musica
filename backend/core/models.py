@@ -28,9 +28,13 @@ class Aluno(models.Model):
     ativo = models.BooleanField(default=True)
     experimental = models.BooleanField(default=False)
 
+    @property
+    def modalidade(self):
+        return 'turma' if self.turmas.filter(ativo=True).exists() else 'individual'
+
     def __str__(self):
         return self.nome
-    
+
     def save(self,*args,**kwargs):
         novo = self._state.adding
         super().save(*args,**kwargs)
@@ -100,12 +104,27 @@ class HorarioProfessor(models.Model):
         return f'{self.professor} - {self.get_dia_semana_display()} {self.horario}'
 
 
+class Turma(models.Model):
+    nome = models.CharField(max_length=150)
+    curso = models.ForeignKey(Curso, on_delete=models.PROTECT, related_name='turmas')
+    horario = models.ForeignKey(HorarioProfessor, on_delete=models.PROTECT, related_name='turmas')
+    alunos = models.ManyToManyField(Aluno, related_name='turmas', blank=True)
+    ativo = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['nome', 'id']
+
+    def __str__(self):
+        return self.nome
+
+
 class RecorrenciaAula(models.Model):
     aluno = models.ForeignKey(
         Aluno,
         on_delete=models.PROTECT,
-        related_name='recorrencias_aulas'
+        related_name='recorrencias_aulas', null=True, blank=True
     )
+    turma = models.ForeignKey(Turma, on_delete=models.PROTECT, related_name='recorrencias', null=True, blank=True)
     horario = models.ForeignKey(
         HorarioProfessor,
         on_delete=models.PROTECT,
@@ -121,11 +140,13 @@ class RecorrenciaAula(models.Model):
             models.UniqueConstraint(
                 fields=['aluno', 'horario', 'data_inicio'],
                 name='recorrencia_aluno_horario_inicio_unica'
-            )
+            ),
+            models.UniqueConstraint(fields=['turma', 'horario', 'data_inicio'], name='recorrencia_turma_horario_inicio_unica'),
+            models.CheckConstraint(condition=(models.Q(aluno__isnull=False, turma__isnull=True) | models.Q(aluno__isnull=True, turma__isnull=False)), name='recorrencia_aluno_ou_turma')
         ]
 
     def __str__(self):
-        return f'{self.aluno} - {self.horario}'
+        return f'{self.aluno or self.turma} - {self.horario}'
 
 
 class Aula(models.Model):
@@ -144,8 +165,9 @@ class Aula(models.Model):
     aluno = models.ForeignKey(
         Aluno,
         on_delete=models.PROTECT,
-        related_name='aulas'
+        related_name='aulas', null=True, blank=True
     )
+    turma = models.ForeignKey(Turma, on_delete=models.PROTECT, related_name='aulas', null=True, blank=True)
     horario = models.ForeignKey(
         HorarioProfessor,
         on_delete=models.SET_NULL,
@@ -204,11 +226,16 @@ class Aula(models.Model):
                 fields=['recorrencia', 'data'],
                 condition=models.Q(recorrencia__isnull=False),
                 name='aula_recorrencia_data_unica'
-            )
+            ),
+            models.CheckConstraint(condition=(models.Q(aluno__isnull=False, turma__isnull=True) | models.Q(aluno__isnull=True, turma__isnull=False)), name='aula_aluno_ou_turma')
         ]
 
     def __str__(self):
-        return f'{self.aluno} - {self.curso}'
+        return f'{self.aluno or self.turma} - {self.curso}'
+
+    @property
+    def modalidade(self):
+        return 'turma' if self.turma_id else 'individual'
 
     def save(self, *args, **kwargs):
         if self.tipo == 'experimental' and self.hora_inicio:
@@ -235,6 +262,26 @@ class Aula(models.Model):
             self.dia_semana = dias.get(self.data.weekday())
 
         super().save(*args, **kwargs)
+
+class FrequenciaAula(models.Model):
+    STATUS_CHOICES = [
+        ('pendente', 'Pendente'),
+        ('presente', 'Presente'),
+        ('falta', 'Falta'),
+    ]
+    aula = models.ForeignKey(Aula, on_delete=models.CASCADE, related_name='frequencias')
+    aluno = models.ForeignKey(Aluno, on_delete=models.PROTECT, related_name='frequencias')
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='pendente')
+
+    class Meta:
+        ordering = ['aluno__nome', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['aula', 'aluno'], name='frequencia_aula_aluno_unica'),
+        ]
+
+    def __str__(self):
+        return f'{self.aula} - {self.aluno}'
+
 
 class ExcecaoDisponibilidade(models.Model):
     TIPO_CHOICES = [

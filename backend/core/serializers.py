@@ -1,6 +1,6 @@
 from rest_framework import serializers
-from .models import Aluno, Curso, Mensalidade, Pagamento, Professor, HorarioProfessor, ExcecaoDisponibilidade, Aula, RecorrenciaAula
-from django.db import models
+from .models import Aluno, Curso, Mensalidade, Pagamento, Professor, HorarioProfessor, ExcecaoDisponibilidade, Aula, RecorrenciaAula, Turma, FrequenciaAula
+from django.db import models, transaction
 
 class ProfessorSerializer(serializers.ModelSerializer):
     cursos = serializers.PrimaryKeyRelatedField(
@@ -41,6 +41,7 @@ class CursoSerializer(serializers.ModelSerializer):
 
 class AlunoSerializer(serializers.ModelSerializer):
     curso_nome = serializers.CharField(source='curso.nome', read_only=True)
+    modalidade = serializers.CharField(read_only=True)
 
     def validate_dia_vencimento(self, value):
         if not 1 <= value <= 28:
@@ -65,6 +66,7 @@ class AlunoSerializer(serializers.ModelSerializer):
             'dia_vencimento',
             'ativo',
             'experimental',
+            'modalidade',
         ]
 
 
@@ -205,10 +207,58 @@ class ExcecaoDisponibilidadeSerializer(
         return data
 
 
+class TurmaSerializer(serializers.ModelSerializer):
+    professor = serializers.IntegerField(source='horario.professor_id', read_only=True)
+    professor_nome = serializers.CharField(source='horario.professor.nome', read_only=True)
+    curso_nome = serializers.CharField(source='curso.nome', read_only=True)
+    dia_semana = serializers.CharField(source='horario.dia_semana', read_only=True)
+    hora_inicio = serializers.TimeField(source='horario.horario', read_only=True)
+
+    class Meta:
+        model = Turma
+        fields = ['id', 'nome', 'curso', 'curso_nome', 'horario', 'professor',
+                  'professor_nome', 'dia_semana', 'hora_inicio', 'alunos', 'ativo']
+
+    def validate(self, data):
+        atual = self.instance
+        curso = data.get('curso', getattr(atual, 'curso', None))
+        horario = data.get('horario', getattr(atual, 'horario', None))
+        alunos = data.get('alunos', list(atual.alunos.all()) if atual else [])
+        ativo = data.get('ativo', getattr(atual, 'ativo', True))
+        if ativo:
+            if not horario.ativo or not horario.professor.ativo:
+                raise serializers.ValidationError({'horario': 'O horário ou professor está inativo.'})
+            if not horario.professor.cursos.filter(pk=curso.pk).exists():
+                raise serializers.ValidationError({'curso': 'O professor não está vinculado ao curso.'})
+            if any(not aluno.ativo or aluno.curso_id != curso.pk for aluno in alunos):
+                raise serializers.ValidationError({'alunos': 'Os alunos devem estar ativos e vinculados ao curso.'})
+        if atual and atual.recorrencias.filter(ativo=True).exists():
+            if curso != atual.curso or horario != atual.horario:
+                raise serializers.ValidationError({'horario': 'Encerre as recorrências ativas antes de alterar curso ou horário.'})
+        return data
+
+
+class FrequenciaAulaSerializer(serializers.ModelSerializer):
+    aluno_nome = serializers.CharField(source='aluno.nome', read_only=True)
+
+    class Meta:
+        model = FrequenciaAula
+        fields = ['id', 'aula', 'aluno', 'aluno_nome', 'status']
+        read_only_fields = ['aula', 'aluno']
+
+    def validate_status(self, value):
+        if self.instance and self.instance.aula.status == 'cancelada':
+            raise serializers.ValidationError('Não é possível registrar frequência em aula cancelada.')
+        return value
+
+
 class AulaSerializer(serializers.ModelSerializer):
+    modalidade = serializers.CharField(read_only=True)
+    turma_nome = serializers.CharField(source='turma.nome', read_only=True, allow_null=True)
+    frequencias = FrequenciaAulaSerializer(many=True, read_only=True)
     aluno_nome = serializers.CharField(
         source='aluno.nome',
-        read_only=True
+        read_only=True, allow_null=True
     )
     professor_nome = serializers.CharField(
         source='professor.nome',
@@ -227,6 +277,10 @@ class AulaSerializer(serializers.ModelSerializer):
             'id',
             'aluno',
             'aluno_nome',
+            'turma',
+            'turma_nome',
+            'modalidade',
+            'frequencias',
             'professor',
             'professor_nome',
             'curso',
@@ -243,6 +297,7 @@ class AulaSerializer(serializers.ModelSerializer):
             'cortesia',
         ]
         read_only_fields = ['recorrencia', 'cortesia']
+        validators = []
 
     def validate(self, data):
         atual = self.instance
@@ -251,6 +306,7 @@ class AulaSerializer(serializers.ModelSerializer):
             'aluno',
             getattr(atual, 'aluno', None)
         )
+        turma = data.get('turma', getattr(atual, 'turma', None))
         professor = data.get(
             'professor',
             getattr(atual, 'professor', None)
@@ -280,12 +336,31 @@ class AulaSerializer(serializers.ModelSerializer):
             getattr(atual, 'status', 'agendada')
         )
 
-        if not all([aluno, professor, curso, data_aula, inicio]):
-            raise serializers.ValidationError(
-                'Aluno, professor, curso, data e horário são obrigatórios.'
-            )
+        if bool(aluno) == bool(turma):
+            raise serializers.ValidationError('Informe exatamente um aluno ou uma turma.')
+        if not all([professor, curso, data_aula, inicio]):
+            raise serializers.ValidationError('Professor, curso, data e horário são obrigatórios.')
+        if atual and (atual.turma_id or turma) and (
+            atual.turma_id != getattr(turma, 'pk', None)
+            or atual.aluno_id != getattr(aluno, 'pk', None)
+        ):
+            raise serializers.ValidationError('Não é possível trocar a turma ou modalidade de uma aula existente.')
+        if turma:
+            if status == 'falta':
+                raise serializers.ValidationError({'status': 'Registre as faltas individualmente na frequência.'})
+            if turma.curso_id != curso.pk or turma.horario.professor_id != professor.pk:
+                raise serializers.ValidationError({'turma': 'Curso e professor devem corresponder à turma.'})
+            if not atual or status == 'agendada':
+                if not turma.ativo or horario != turma.horario:
+                    raise serializers.ValidationError({'turma': 'A turma deve estar ativa e utilizar seu horário cadastrado.'})
+            participantes = (list(atual.frequencias.values_list('aluno_id', flat=True))
+                            if atual else list(turma.alunos.filter(ativo=True, curso=curso).values_list('id', flat=True)))
+            if not atual and len(participantes) < 2:
+                raise serializers.ValidationError({'turma': 'A turma precisa de pelo menos dois alunos ativos do curso.'})
+        else:
+            participantes = [aluno.pk]
 
-        if not aluno.ativo:
+        if aluno and not aluno.ativo:
             raise serializers.ValidationError({
                 'aluno': 'Não é possível agendar para um aluno inativo.'
             })
@@ -300,7 +375,7 @@ class AulaSerializer(serializers.ModelSerializer):
                 'curso': 'Esse professor não está vinculado ao curso escolhido.'
             })
 
-        if aluno.curso_id != curso.id:
+        if aluno and aluno.curso_id != curso.id:
             raise serializers.ValidationError({
                 'curso': 'O curso escolhido não corresponde ao curso do aluno.'
             })
@@ -377,7 +452,7 @@ class AulaSerializer(serializers.ModelSerializer):
             hora_inicio__lt=fim,
             hora_fim__gt=inicio,
         ).filter(
-            models.Q(professor=professor) | models.Q(aluno=aluno)
+            models.Q(professor=professor) | models.Q(aluno_id__in=participantes) | models.Q(frequencias__aluno_id__in=participantes)
         )
 
         if atual:
@@ -390,60 +465,71 @@ class AulaSerializer(serializers.ModelSerializer):
 
         return data
 
+    @transaction.atomic
+    def create(self, validated_data):
+        aula = super().create(validated_data)
+        if aula.turma_id:
+            FrequenciaAula.objects.bulk_create([
+                FrequenciaAula(aula=aula, aluno=aluno)
+                for aluno in aula.turma.alunos.filter(ativo=True, curso=aula.curso)
+            ])
+        return aula
+
 
 class RecorrenciaAulaSerializer(serializers.ModelSerializer):
-    aluno_nome = serializers.CharField(source='aluno.nome', read_only=True)
+    aluno_nome = serializers.CharField(source='aluno.nome', read_only=True, allow_null=True)
+    turma_nome = serializers.CharField(source='turma.nome', read_only=True, allow_null=True)
+    modalidade = serializers.SerializerMethodField()
     professor = serializers.IntegerField(source='horario.professor_id', read_only=True)
     professor_nome = serializers.CharField(source='horario.professor.nome', read_only=True)
-    curso = serializers.IntegerField(source='aluno.curso_id', read_only=True)
-    curso_nome = serializers.CharField(source='aluno.curso.nome', read_only=True)
+    curso = serializers.SerializerMethodField()
+    curso_nome = serializers.SerializerMethodField()
     dia_semana = serializers.CharField(source='horario.dia_semana', read_only=True)
     hora_inicio = serializers.TimeField(source='horario.horario', read_only=True)
 
     class Meta:
         model = RecorrenciaAula
         fields = [
-            'id', 'aluno', 'aluno_nome', 'horario', 'professor',
-            'professor_nome', 'curso', 'curso_nome', 'dia_semana',
-            'hora_inicio', 'data_inicio', 'data_fim', 'ativo',
+            'id', 'aluno', 'aluno_nome', 'turma', 'turma_nome', 'modalidade',
+            'horario', 'professor', 'professor_nome', 'curso', 'curso_nome',
+            'dia_semana', 'hora_inicio', 'data_inicio', 'data_fim', 'ativo',
         ]
+        validators = []
+
+    def get_modalidade(self, obj):
+        return 'turma' if obj.turma_id else 'individual'
+
+    def get_curso(self, obj):
+        return (obj.aluno or obj.turma).curso_id
+
+    def get_curso_nome(self, obj):
+        return (obj.aluno or obj.turma).curso.nome
 
     def validate(self, data):
         atual = self.instance
         aluno = data.get('aluno', getattr(atual, 'aluno', None))
+        turma = data.get('turma', getattr(atual, 'turma', None))
         horario = data.get('horario', getattr(atual, 'horario', None))
         data_inicio = data.get('data_inicio', getattr(atual, 'data_inicio', None))
         data_fim = data.get('data_fim', getattr(atual, 'data_fim', None))
+        ativo = data.get('ativo', getattr(atual, 'ativo', True))
 
-        if aluno and not aluno.ativo:
-            raise serializers.ValidationError({
-                'aluno': 'Não é possível criar recorrência para aluno inativo.'
-            })
-        if horario and (not horario.ativo or not horario.professor.ativo):
-            raise serializers.ValidationError({
-                'horario': 'O horário ou o professor está inativo.'
-            })
-        if aluno and horario and aluno.curso_id not in horario.professor.cursos.values_list('id', flat=True):
-            raise serializers.ValidationError({
-                'horario': 'O professor não está vinculado ao curso do aluno.'
-            })
+        if bool(aluno) == bool(turma):
+            raise serializers.ValidationError('Informe exatamente um aluno ou uma turma.')
+        if ativo:
+            if aluno and not aluno.ativo:
+                raise serializers.ValidationError({'aluno': 'O aluno está inativo.'})
+            if not horario or not horario.ativo or not horario.professor.ativo:
+                raise serializers.ValidationError({'horario': 'O horário ou o professor está inativo.'})
+            if turma and (not turma.ativo or turma.horario_id != horario.pk):
+                raise serializers.ValidationError({'turma': 'A turma deve estar ativa e utilizar seu horário cadastrado.'})
+            if (aluno or turma).curso_id not in horario.professor.cursos.values_list('id', flat=True):
+                raise serializers.ValidationError({'horario': 'O professor não está vinculado ao curso.'})
         if data_inicio and data_fim and data_fim < data_inicio:
-            raise serializers.ValidationError({
-                'data_fim': 'A data final não pode ser anterior à data inicial.'
-            })
-        if atual and aluno and horario:
-            duplicada = RecorrenciaAula.objects.filter(
-                aluno=aluno, horario=horario, ativo=True
-            ).exclude(pk=atual.pk)
-            if duplicada.exists():
-                raise serializers.ValidationError({
-                    'horario': 'O aluno já possui uma recorrência ativa nesse horário.'
-                })
-        elif aluno and horario and RecorrenciaAula.objects.filter(
-            aluno=aluno, horario=horario, ativo=True
-        ).exists():
-            raise serializers.ValidationError({
-                'horario': 'O aluno já possui uma recorrência ativa nesse horário.'
-            })
-
+            raise serializers.ValidationError({'data_fim': 'A data final não pode ser anterior à data inicial.'})
+        duplicadas = RecorrenciaAula.objects.filter(aluno=aluno, turma=turma, horario=horario)
+        if atual:
+            duplicadas = duplicadas.exclude(pk=atual.pk)
+        if duplicadas.filter(data_inicio=data_inicio).exists() or (ativo and duplicadas.filter(ativo=True).exists()):
+            raise serializers.ValidationError({'horario': 'Já existe uma recorrência para esse aluno ou turma nesse horário.'})
         return data

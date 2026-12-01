@@ -5,7 +5,7 @@ from core.views import (
     dashboard, registrar_pagamento_api, lista_mensalidades, editar_aluno, lista_cursos, efetivar_aluno, historico_aluno,
     registrar_pagamento, lista_dados, lista_professores, editar_professor, dashboard_api, AulaViewSet,
     HorarioProfessorViewSet, ExcecaoDisponibilidadeViewSet, disponibilidade_professor,
-    RecorrenciaAulaViewSet, gerar_aulas_recorrentes_api,
+    RecorrenciaAulaViewSet, gerar_aulas_recorrentes_api, TurmaViewSet, FrequenciaAulaViewSet,
 )
 
 from rest_framework import permissions
@@ -25,6 +25,8 @@ schema_view = get_schema_view(
 )
 
 router = DefaultRouter()
+router.register('turmas', TurmaViewSet, basename='turma')
+router.register('frequencias-aulas', FrequenciaAulaViewSet, basename='frequencia-aula')
 
 router.register(
     "aulas",
