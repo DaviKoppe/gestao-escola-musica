@@ -1,4 +1,7 @@
-from django.db import models
+from django.db import models, transaction
+from django.core.validators import MinValueValidator
+from django.core.exceptions import ValidationError
+from decimal import Decimal
 from datetime import date
 from django.utils import timezone
 
@@ -35,26 +38,15 @@ class Aluno(models.Model):
     def __str__(self):
         return self.nome
 
-    def save(self,*args,**kwargs):
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        gerar_inicial = kwargs.pop('gerar_mensalidade_inicial', True)
         novo = self._state.adding
-        super().save(*args,**kwargs)
+        super().save(*args, **kwargs)
 
-        if novo and not self.experimental:
-            from .models import Mensalidade
-
-            hoje = date.today()
-            mes_ref = hoje.strftime('%Y-%m')
-
-            data_vencimento = date(hoje.year, hoje.month, self.dia_vencimento)
-
-            Mensalidade.objects.create(
-                aluno=self,
-                valor=self.valor_mensalidade,
-                desconto=0,
-                data_vencimento=data_vencimento,
-                mes_referencia=mes_ref,
-                status='pendente'
-            )
+        if novo and self.ativo and not self.experimental and gerar_inicial:
+            from .services import criar_mensalidade
+            criar_mensalidade(self, date.today().replace(day=1))
 
 # Professor
 class Professor(models.Model):
@@ -320,6 +312,25 @@ class ExcecaoDisponibilidade(models.Model):
                 'O horário final deve ser posterior ao horário inicial.'
             )
     
+class ConfiguracaoFinanceira(models.Model):
+    JUROS_CHOICES = [('unico', 'Único'), ('mensal', 'Mensal'), ('diario', 'Diário')]
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    valor_individual = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('200.00'), validators=[MinValueValidator(0)])
+    valor_turma = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, validators=[MinValueValidator(0)])
+    juros_percentual = models.DecimalField(max_digits=7, decimal_places=4, default=Decimal('0'), validators=[MinValueValidator(0)])
+    juros_tipo = models.CharField(max_length=10, choices=JUROS_CHOICES, default='unico')
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(id=1), name='config_financeira_unica')]
+
+    @classmethod
+    def atual(cls):
+        return cls.objects.get_or_create(pk=1)[0]
+
+    def __str__(self):
+        return 'Configuração financeira'
+
+
 # Mensalidade
 class Mensalidade(models.Model):
     STATUS_CHOICES = [
@@ -334,17 +345,62 @@ class Mensalidade(models.Model):
     data_vencimento = models.DateField()
     mes_referencia = models.CharField(max_length=12)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='pendente')
+    modalidade = models.CharField(max_length=10, choices=[('individual', 'Individual'), ('turma', 'Turma')], null=True, blank=True)
+    juros_percentual = models.DecimalField(max_digits=7, decimal_places=4, validators=[MinValueValidator(0)])
+    juros_tipo = models.CharField(max_length=10, choices=ConfiguracaoFinanceira.JUROS_CHOICES)
+    juros_removidos = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['aluno', 'mes_referencia'], name='mensalidade_aluno_mes_unica'),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            config = ConfiguracaoFinanceira.atual()
+            if not self.modalidade:
+                self.modalidade = self.aluno.modalidade
+            if self.valor is None:
+                self.valor = self.aluno.valor_mensalidade
+                if self.valor is None:
+                    self.valor = config.valor_turma if self.modalidade == 'turma' else config.valor_individual
+                if self.valor is None:
+                    raise ValidationError('Configure o valor padrão de turma ou informe um valor personalizado.')
+            if self.juros_percentual is None:
+                self.juros_percentual = config.juros_percentual
+            if not self.juros_tipo:
+                self.juros_tipo = config.juros_tipo
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f'{self.aluno} - {self.mes_referencia}'
-    
+
+    def resumo_financeiro(self, referencia=None):
+        from .financeiro import calcular_mensalidade
+        return calcular_mensalidade(self, referencia)
+
     def atualizar_status(self):
-        if self.status != 'pago':
-            if date.today() > self.data_vencimento:
-                self.status = 'atrasado'
-            else:
-                self.status = 'pendente'
-    
+        self.status = self.resumo_financeiro()['status']
+
+    def recalcular_status(self):
+        anterior = self.status
+        self.atualizar_status()
+        if anterior != self.status:
+            self.save(update_fields=['status'])
+
+
+class MultaMensalidade(models.Model):
+    mensalidade = models.ForeignKey(Mensalidade, on_delete=models.CASCADE, related_name='multas')
+    valor = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal('0.01'))])
+    motivo = models.CharField(max_length=255)
+    data_aplicacao = models.DateField(default=timezone.localdate)
+
+    class Meta:
+        ordering = ['data_aplicacao', 'id']
+
+    def __str__(self):
+        return f'{self.mensalidade} - {self.motivo}'
+
 # Pagamento
 from django.utils import timezone
 

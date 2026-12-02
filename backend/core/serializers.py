@@ -1,5 +1,6 @@
 from rest_framework import serializers
-from .models import Aluno, Curso, Mensalidade, Pagamento, Professor, HorarioProfessor, ExcecaoDisponibilidade, Aula, RecorrenciaAula, Turma, FrequenciaAula
+from .models import Aluno, Curso, Mensalidade, Pagamento, Professor, HorarioProfessor, ExcecaoDisponibilidade, Aula, RecorrenciaAula, Turma, FrequenciaAula, ConfiguracaoFinanceira, MultaMensalidade
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models, transaction
 
 class ProfessorSerializer(serializers.ModelSerializer):
@@ -42,6 +43,35 @@ class CursoSerializer(serializers.ModelSerializer):
 class AlunoSerializer(serializers.ModelSerializer):
     curso_nome = serializers.CharField(source='curso.nome', read_only=True)
     modalidade = serializers.CharField(read_only=True)
+    turma_inicial = serializers.PrimaryKeyRelatedField(queryset=Turma.objects.filter(ativo=True), write_only=True, required=False)
+    valor_mensalidade = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0, allow_null=True, required=False)
+
+    def validate(self, data):
+        turma = data.get('turma_inicial')
+        if turma:
+            if self.instance:
+                raise serializers.ValidationError({'turma_inicial': 'Use o cadastro de turmas para alterar integrantes.'})
+            if turma.curso_id != data['curso'].pk:
+                raise serializers.ValidationError({'turma_inicial': 'A turma deve corresponder ao curso do aluno.'})
+            if not data.get('ativo', True):
+                raise serializers.ValidationError({'turma_inicial': 'O aluno precisa estar ativo.'})
+        return data
+
+    @transaction.atomic
+    def create(self, validated_data):
+        from datetime import date
+        from .services import criar_mensalidade
+        turma = validated_data.pop('turma_inicial', None)
+        aluno = Aluno(**validated_data)
+        aluno.save(gerar_mensalidade_inicial=False)
+        if turma:
+            turma.alunos.add(aluno)
+        if aluno.ativo and not aluno.experimental:
+            try:
+                criar_mensalidade(aluno, date.today().replace(day=1))
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError({'valor_mensalidade': exc.messages})
+        return aluno
 
     def validate_dia_vencimento(self, value):
         if not 1 <= value <= 28:
@@ -67,25 +97,72 @@ class AlunoSerializer(serializers.ModelSerializer):
             'ativo',
             'experimental',
             'modalidade',
+            'turma_inicial',
         ]
 
+
+
+class ConfiguracaoFinanceiraSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ConfiguracaoFinanceira
+        fields = ['valor_individual', 'valor_turma', 'juros_percentual', 'juros_tipo']
+
+
+class MultaMensalidadeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MultaMensalidade
+        fields = ['id', 'mensalidade', 'valor', 'motivo', 'data_aplicacao']
+        read_only_fields = ['mensalidade']
+
+    def validate_data_aplicacao(self, value):
+        from datetime import date
+        if value > date.today():
+            raise serializers.ValidationError('A data da multa não pode estar no futuro.')
+        return value
 
 
 class MensalidadeSerializer(serializers.ModelSerializer):
     aluno_nome = serializers.CharField(source='aluno.nome', read_only=True)
+    multas = MultaMensalidadeSerializer(many=True, read_only=True)
+    valor = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0)
+    desconto = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0, required=False)
+    juros_percentual = serializers.DecimalField(max_digits=7, decimal_places=4, min_value=0, required=False)
+    valor_base = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
+    valor_juros = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
+    valor_multas = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
+    valor_total = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
+    valor_pago = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
+    saldo_pendente = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
+    valor_excedente = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
+    pode_remover_juros = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Mensalidade
         fields = [
-            'id',
-            'aluno',
-            'aluno_nome',
-            'valor',
-            'desconto',
-            'data_vencimento',
-            'mes_referencia',
-            'status',
+            'id', 'aluno', 'aluno_nome', 'valor', 'desconto',
+            'data_vencimento', 'mes_referencia', 'status', 'modalidade',
+            'juros_percentual', 'juros_tipo', 'juros_removidos', 'multas',
+            'valor_base', 'valor_juros', 'valor_multas', 'valor_total',
+            'valor_pago', 'saldo_pendente', 'valor_excedente', 'pode_remover_juros',
         ]
+        read_only_fields = ['aluno', 'mes_referencia', 'status', 'modalidade', 'juros_removidos']
+
+    def validate(self, data):
+        valor = data.get('valor', self.instance.valor)
+        desconto = data.get('desconto', self.instance.desconto)
+        if desconto > valor:
+            raise serializers.ValidationError({'desconto': 'O desconto não pode superar o valor da mensalidade.'})
+        if any(campo in data for campo in ('juros_percentual', 'juros_tipo')):
+            if self.instance.resumo_financeiro()['status'] != 'atrasado':
+                raise serializers.ValidationError({'juros_percentual': 'Só altere manualmente juros de mensalidades atrasadas.'})
+        return data
+
+    def to_representation(self, instance):
+        dados = super().to_representation(instance)
+        for campo, valor in instance.resumo_financeiro().items():
+            dados[campo] = format(valor, '.2f') if hasattr(valor, 'quantize') else valor
+        return dados
+
 
 class PagamentoSerializer(serializers.ModelSerializer):
     class Meta:

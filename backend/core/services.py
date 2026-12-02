@@ -1,30 +1,65 @@
 from datetime import date
-from .models import Aluno, Mensalidade
-from django.db import models 
+from calendar import monthrange
+from django.db import models, transaction
+from django.core.exceptions import ValidationError
+from .models import Aluno, Mensalidade, ConfiguracaoFinanceira
 
-def gerar_mensalidades():
-    hoje = date.today()
-    mes_ref = hoje.strftime("%Y-%m")
 
-    alunos = Aluno.objects.filter(ativo=True)
+def criar_mensalidade(aluno, primeiro_dia, configuracao=None):
+    mes_ref = primeiro_dia.strftime('%Y-%m')
+    existente = Mensalidade.objects.filter(aluno=aluno, mes_referencia=mes_ref).first()
+    if existente:
+        return existente, False
+    config = configuracao or ConfiguracaoFinanceira.atual()
+    modalidade = aluno.modalidade
+    valor = aluno.valor_mensalidade
+    if valor is None:
+        valor = config.valor_turma if modalidade == 'turma' else config.valor_individual
+    if valor is None:
+        raise ValidationError(f'Configure o valor padrão de turma ou informe o valor personalizado de {aluno.nome}.')
+    if not 1 <= aluno.dia_vencimento <= 28:
+        raise ValidationError(f'Corrija o dia de vencimento de {aluno.nome} para um dia entre 1 e 28.')
+    vencimento = primeiro_dia.replace(day=aluno.dia_vencimento)
+    mensalidade, criada = Mensalidade.objects.get_or_create(
+        aluno=aluno, mes_referencia=mes_ref,
+        defaults={
+            'valor': valor, 'data_vencimento': vencimento, 'modalidade': modalidade,
+            'juros_percentual': config.juros_percentual, 'juros_tipo': config.juros_tipo,
+        },
+    )
+    if criada:
+        mensalidade.recalcular_status()
+    return mensalidade, criada
 
+
+@transaction.atomic
+def gerar_mensalidades(mes_referencia=None):
+    if mes_referencia is None:
+        primeiro_dia = date.today().replace(day=1)
+    else:
+        try:
+            if not isinstance(mes_referencia, str) or len(mes_referencia) != 7:
+                raise ValueError
+            primeiro_dia = date.fromisoformat(mes_referencia + '-01')
+        except ValueError:
+            raise ValidationError('Informe o mês no formato AAAA-MM.')
+    ultimo_dia = primeiro_dia.replace(day=monthrange(primeiro_dia.year, primeiro_dia.month)[1])
+    config = ConfiguracaoFinanceira.atual()
+    alunos = Aluno.objects.filter(ativo=True, experimental=False, data_matricula__lte=ultimo_dia).order_by('pk')
+    criadas = []
+    existentes = 0
     for aluno in alunos:
-        existe = Mensalidade.objects.filter(
-            aluno=aluno,
-            mes_referencia=mes_ref
-        ).exists()
-
-    if not existe:
-        data_vencimento = date(hoje.year, hoje.month, aluno.dia_vencimento)
-
-        Mensalidade.objects.create(
-            aluno=aluno,
-            valor=aluno.valor_mensalidade,
-            desconto=0,
-            data_vencimento=data_vencimento,
-            mes_referencia=mes_ref,
-            status='pendente'
-        )
+        mensalidade, criada = criar_mensalidade(aluno, primeiro_dia, config)
+        if criada:
+            criadas.append(mensalidade.pk)
+        else:
+            existentes += 1
+    return {
+        'mes': primeiro_dia.strftime('%Y-%m'),
+        'mensalidades_criadas': len(criadas),
+        'mensalidades_ja_existentes': existentes,
+        'mensalidades_ids': criadas,
+    }
 
 
 def gerar_aulas_recorrentes(mes_referencia):

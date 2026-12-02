@@ -552,3 +552,204 @@ class TurmaAulaTests(APITestCase):
         self.turma.alunos.set(self.alunos[:1])
         resposta = self.client.post(reverse('aula-list'), self.payload, format='json')
         self.assertEqual(resposta.status_code, 400)
+
+
+class FinanceiroTests(APITestCase):
+    def setUp(self):
+        from .models import ConfiguracaoFinanceira
+        self.config = ConfiguracaoFinanceira.atual()
+        self.curso = Curso.objects.create(nome='Piano')
+
+    def aluno(self, nome='Aluno', **kwargs):
+        return Aluno.objects.create(**{
+            'nome': nome, 'curso': self.curso, 'data_nascimento': date(2000, 1, 1),
+            'telefone': '21999999999', 'endereco': 'Rua', 'dia_vencimento': 10,
+            **kwargs,
+        })
+
+    def cobranca(self, tipo='unico', taxa='2.00', vencimento=date(2026, 1, 10), valor='200.00'):
+        aluno = self.aluno(experimental=True)
+        return Mensalidade.objects.create(aluno=aluno, mes_referencia='2026-01',
+            data_vencimento=vencimento, valor=valor, juros_percentual=taxa, juros_tipo=tipo)
+
+    def pagar(self, mensalidade, valor, data):
+        from .models import Pagamento
+        return Pagamento.objects.create(mensalidade=mensalidade, valor_pago=valor,
+            data_pagamento=data, forma_pagamento='pix')
+
+    def test_configuracao_preserva_valores_e_juros_anteriores(self):
+        self.config.juros_percentual = '2.00'
+        self.config.save()
+        aluno = self.aluno()
+        antiga = Mensalidade.objects.get(aluno=aluno)
+        resposta = self.client.patch(reverse('configuracao-financeira'), {
+            'valor_individual': '220.00', 'juros_percentual': '3.00', 'juros_tipo': 'diario',
+        }, format='json')
+        self.assertEqual(resposta.status_code, 200, resposta.data)
+        from .services import criar_mensalidade
+        proximo_mes = (date.today().replace(day=28) + timedelta(days=4)).replace(day=1)
+        nova, criada = criar_mensalidade(aluno, proximo_mes)
+        self.assertTrue(criada)
+        antiga.refresh_from_db()
+        self.assertEqual(str(antiga.valor), '200.00')
+        self.assertEqual(str(antiga.juros_percentual), '2.0000')
+        self.assertEqual(antiga.juros_tipo, 'unico')
+        self.assertEqual(str(nova.valor), '220.00')
+        self.assertEqual(nova.juros_tipo, 'diario')
+
+    def test_geracao_para_todos_sem_duplicar_e_ignora_experimentais(self):
+        primeiro = self.aluno('A')
+        segundo = self.aluno('B', valor_mensalidade='175.00')
+        self.aluno('Experimental', experimental=True)
+        self.aluno('Inativo', ativo=False)
+        proximo_mes = (date.today().replace(day=28) + timedelta(days=4)).replace(day=1)
+        payload = {'mes': proximo_mes.strftime('%Y-%m')}
+        primeira = self.client.post(reverse('gerar-mensalidades'), payload, format='json')
+        segunda = self.client.post(reverse('gerar-mensalidades'), payload, format='json')
+        self.assertEqual(primeira.status_code, 201, primeira.data)
+        self.assertEqual(primeira.data['mensalidades_criadas'], 2)
+        self.assertEqual(segunda.data['mensalidades_ja_existentes'], 2)
+        self.assertEqual(segunda.data['mensalidades_criadas'], 0)
+        self.assertEqual(str(Mensalidade.objects.get(aluno=segundo, mes_referencia=payload['mes']).valor), '175.00')
+
+    def test_turma_inicial_usa_preco_coletivo(self):
+        from .models import Turma
+        self.config.valor_turma = '140.00'
+        self.config.save()
+        professor = Professor.objects.create(nome='Professor')
+        professor.cursos.add(self.curso)
+        horario = HorarioProfessor.objects.create(professor=professor, dia_semana='seg', horario=time(10))
+        turma = Turma.objects.create(nome='Piano coletivo', curso=self.curso, horario=horario)
+        resposta = self.client.post('/api/alunos/', {
+            'nome': 'Aluno coletivo', 'curso': self.curso.pk, 'data_nascimento': '2000-01-01',
+            'telefone': '21999999999', 'endereco': 'Rua', 'dia_vencimento': 10, 'turma_inicial': turma.pk,
+        }, format='json')
+        self.assertEqual(resposta.status_code, 201, resposta.data)
+        mensalidade = Mensalidade.objects.get(aluno_id=resposta.data['id'])
+        self.assertEqual(mensalidade.modalidade, 'turma')
+        self.assertEqual(str(mensalidade.valor), '140.00')
+
+    def test_turma_sem_preco_configurado_nao_cria_cobranca_nem_aluno(self):
+        from .models import Turma
+        professor = Professor.objects.create(nome='Professor')
+        professor.cursos.add(self.curso)
+        horario = HorarioProfessor.objects.create(professor=professor, dia_semana='seg', horario=time(10))
+        turma = Turma.objects.create(nome='Piano coletivo', curso=self.curso, horario=horario)
+        resposta = self.client.post('/api/alunos/', {
+            'nome': 'Sem preco', 'curso': self.curso.pk, 'data_nascimento': '2000-01-01',
+            'telefone': '21999999999', 'endereco': 'Rua', 'dia_vencimento': 10, 'turma_inicial': turma.pk,
+        }, format='json')
+        self.assertEqual(resposta.status_code, 400, resposta.data)
+        self.assertFalse(Aluno.objects.filter(nome='Sem preco').exists())
+
+    def test_juros_unicos_sobre_saldo_antes_do_vencimento(self):
+        m = self.cobranca()
+        self.pagar(m, '100.00', date(2026, 1, 9))
+        self.assertEqual(str(m.resumo_financeiro(date(2026, 1, 10))['valor_juros']), '0.00')
+        self.assertEqual(str(m.resumo_financeiro(date(2026, 3, 15))['valor_juros']), '2.00')
+
+    def test_juros_diarios_sem_capitalizar_e_pagamento_intermediario(self):
+        m = self.cobranca(tipo='diario', taxa='1.00')
+        self.pagar(m, '100.00', date(2026, 1, 12))
+        resumo = m.resumo_financeiro(date(2026, 1, 14))
+        self.assertEqual(str(resumo['valor_juros']), '6.00')
+        self.assertEqual(str(resumo['saldo_pendente']), '106.00')
+
+    def test_juros_mensais_com_pagamento_intermediario(self):
+        m = self.cobranca(tipo='mensal', taxa='2.00')
+        self.pagar(m, '100.00', date(2026, 1, 20))
+        self.assertEqual(str(m.resumo_financeiro(date(2026, 2, 10))['valor_juros']), '4.00')
+        self.assertEqual(str(m.resumo_financeiro(date(2026, 2, 11))['valor_juros']), '6.00')
+        self.assertEqual(str(m.resumo_financeiro(date(2026, 3, 11))['valor_juros']), '8.00')
+
+    def test_pagamento_integral_interrompe_juros_futuros(self):
+        m = self.cobranca(tipo='diario', taxa='1.00')
+        self.pagar(m, '204.00', date(2026, 1, 12))
+        resumo = m.resumo_financeiro(date(2026, 4, 1))
+        self.assertEqual(str(resumo['valor_juros']), '4.00')
+        self.assertEqual(resumo['status'], 'pago')
+
+    def test_remocao_de_juros_nao_remove_multas(self):
+        m = self.cobranca(vencimento=date.today() - timedelta(days=1))
+        resposta = self.client.post(reverse('multas-mensalidade', args=[m.pk]), {
+            'valor': '30.00', 'motivo': 'Danos ao equipamento',
+        }, format='json')
+        self.assertEqual(resposta.status_code, 201, resposta.data)
+        resposta = self.client.post(reverse('remover-juros', args=[m.pk]))
+        self.assertEqual(resposta.status_code, 200, resposta.data)
+        self.assertEqual(resposta.data['valor_juros'], '0.00')
+        self.assertEqual(resposta.data['valor_multas'], '30.00')
+        self.assertEqual(resposta.data['saldo_pendente'], '230.00')
+        self.assertFalse(resposta.data['pode_remover_juros'])
+        self.assertEqual(self.client.post(reverse('remover-juros', args=[m.pk])).status_code, 400)
+
+    def test_nao_remove_juros_de_mensalidade_em_dia(self):
+        m = Mensalidade.objects.get(aluno=self.aluno())
+        m.data_vencimento = date.today() + timedelta(days=5)
+        m.save(update_fields=['data_vencimento'])
+        self.assertEqual(self.client.post(reverse('remover-juros', args=[m.pk])).status_code, 400)
+
+    def test_negociacao_individual_e_edicao_de_juros(self):
+        m = self.cobranca(vencimento=date.today() - timedelta(days=1))
+        resposta = self.client.patch(reverse('detalhe-mensalidade', args=[m.pk]), {
+            'valor': '180.00', 'desconto': '10.00', 'juros_percentual': '5.00',
+        }, format='json')
+        self.assertEqual(resposta.status_code, 200, resposta.data)
+        self.assertEqual(resposta.data['valor_total'], '178.50')
+        self.assertEqual(str(self.config.atual().valor_individual), '200.00')
+
+    def test_edita_e_exclui_multa_recalculando_saldo(self):
+        m = self.cobranca(taxa='0')
+        criada = self.client.post(reverse('multas-mensalidade', args=[m.pk]), {
+            'valor': '25.00', 'motivo': 'Multa',
+        }, format='json')
+        url = reverse('detalhe-multa', args=[m.pk, criada.data['id']])
+        self.assertEqual(self.client.patch(url, {'valor': '15.00'}, format='json').status_code, 200)
+        self.assertEqual(self.client.get(reverse('detalhe-mensalidade', args=[m.pk])).data['saldo_pendente'], '215.00')
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertEqual(self.client.get(reverse('detalhe-mensalidade', args=[m.pk])).data['saldo_pendente'], '200.00')
+
+    def test_pagamento_legado_quita_valor_com_multa_e_juros(self):
+        m = self.cobranca(vencimento=date.today() - timedelta(days=1))
+        self.client.post(reverse('multas-mensalidade', args=[m.pk]), {
+            'valor': '20.00', 'motivo': 'Multa de teste',
+        }, format='json')
+        resposta = self.client.post(reverse('registrar_pagamento_api', args=[m.pk]), {'forma_pagamento': 'pix'}, format='json')
+        self.assertEqual(resposta.status_code, 201, resposta.data)
+        self.assertEqual(str(m.pagamento_set.get().valor_pago), '224.00')
+        m.refresh_from_db()
+        self.assertEqual(m.status, 'pago')
+        self.assertEqual(self.client.post(reverse('registrar_pagamento_api', args=[m.pk]), {'forma_pagamento': 'pix'}, format='json').status_code, 400)
+
+    def test_dashboard_considera_saldo_juros_multas_e_pagamento_parcial(self):
+        from .models import MultaMensalidade
+        m = self.cobranca(vencimento=date.today() - timedelta(days=5))
+        self.pagar(m, '100.00', date.today() - timedelta(days=6))
+        MultaMensalidade.objects.create(mensalidade=m, valor='20.00', motivo='Multa', data_aplicacao=date.today())
+        resposta = self.client.get(reverse('dashboard_api'), {'mes': m.mes_referencia})
+        self.assertEqual(resposta.status_code, 200)
+        dados = resposta.json()['receitas']
+        self.assertEqual(dados['recebido'], 100.0)
+        self.assertEqual(dados['atrasado'], 122.0)
+        self.assertEqual(dados['previsto'], 222.0)
+
+    def test_geracao_de_turma_usa_preco_padrao_sem_alterar_mensalidade_antiga(self):
+        from .models import Turma
+        aluno = self.aluno()
+        antiga = Mensalidade.objects.get(aluno=aluno)
+        self.config.valor_turma = '140.00'
+        self.config.save()
+        professor = Professor.objects.create(nome='Professor')
+        professor.cursos.add(self.curso)
+        horario = HorarioProfessor.objects.create(professor=professor, dia_semana='seg', horario=time(10))
+        turma = Turma.objects.create(nome='Piano coletivo', curso=self.curso, horario=horario)
+        turma.alunos.add(aluno)
+        proximo_mes = (date.today().replace(day=28) + timedelta(days=4)).replace(day=1)
+        resposta = self.client.post(reverse('gerar-mensalidades'), {'mes': proximo_mes.strftime('%Y-%m')}, format='json')
+        self.assertEqual(resposta.status_code, 201, resposta.data)
+        nova = Mensalidade.objects.get(aluno=aluno, mes_referencia=proximo_mes.strftime('%Y-%m'))
+        antiga.refresh_from_db()
+        self.assertEqual(str(antiga.valor), '200.00')
+        self.assertEqual(antiga.modalidade, 'individual')
+        self.assertEqual(str(nova.valor), '140.00')
+        self.assertEqual(nova.modalidade, 'turma')

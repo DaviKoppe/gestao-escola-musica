@@ -1,5 +1,6 @@
-from django.contrib import admin
-from .models import Aluno, Professor, Aula, Mensalidade, Pagamento, Curso, RecorrenciaAula, Turma, FrequenciaAula
+from django.contrib import admin, messages
+from django.core.exceptions import ValidationError
+from .models import Aluno, Professor, Aula, Mensalidade, Pagamento, Curso, RecorrenciaAula, Turma, FrequenciaAula, ConfiguracaoFinanceira, MultaMensalidade
 from .services import gerar_mensalidades
 
 @admin.register(Aluno)
@@ -11,8 +12,12 @@ class AlunoAdmin(admin.ModelAdmin):
     actions = ['gerar_mensalidades_action']
 
     def gerar_mensalidades_action(self, request, queryset):
-        gerar_mensalidades()
-        self.message_user(request, "Mensalidades geradas com sucesso!")
+        try:
+            resultado = gerar_mensalidades()
+        except ValidationError as exc:
+            self.message_user(request, ' '.join(exc.messages), level=messages.ERROR)
+            return
+        self.message_user(request, f"{resultado['mensalidades_criadas']} mensalidades geradas.")
     
     gerar_mensalidades_action.short_description = "Gerar mensalidades do mês atual"
 
@@ -30,6 +35,43 @@ class AulaAdmin(admin.ModelAdmin):
 class MensalidadeAdmin(admin.ModelAdmin):
     list_display = ('aluno', 'mes_referencia', 'valor', 'status')
     list_filter = ('status', 'mes_referencia')
+    readonly_fields = ('status', 'modalidade', 'juros_percentual', 'juros_tipo', 'juros_removidos')
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        obj.recalcular_status()
+
+
+@admin.register(ConfiguracaoFinanceira)
+class ConfiguracaoFinanceiraAdmin(admin.ModelAdmin):
+    list_display = ('valor_individual', 'valor_turma', 'juros_percentual', 'juros_tipo')
+
+    def has_add_permission(self, request):
+        return not ConfiguracaoFinanceira.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(MultaMensalidade)
+class MultaMensalidadeAdmin(admin.ModelAdmin):
+    list_display = ('mensalidade', 'valor', 'motivo', 'data_aplicacao')
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
 
 admin.site.register(Pagamento)
 class PagamentoAdmin(admin.ModelAdmin):

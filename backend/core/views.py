@@ -12,7 +12,9 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.exceptions import ValidationError
-from .services import gerar_aulas_recorrentes
+from .services import gerar_aulas_recorrentes, gerar_mensalidades, criar_mensalidade
+from django.db import transaction
+from django.core.exceptions import ValidationError as DjangoValidationError
 from .serializers import AlunoSerializer, CursoSerializer, MensalidadeSerializer, PagamentoSerializer, ProfessorSerializer
 from django.views.decorators.csrf import csrf_exempt
 from django.http import JsonResponse
@@ -23,6 +25,8 @@ from .models import (
     RecorrenciaAula,
     Turma,
     FrequenciaAula,
+    ConfiguracaoFinanceira,
+    MultaMensalidade,
 )
 from .serializers import (
     AulaSerializer,
@@ -31,6 +35,8 @@ from .serializers import (
     RecorrenciaAulaSerializer,
     TurmaSerializer,
     FrequenciaAulaSerializer,
+    ConfiguracaoFinanceiraSerializer,
+    MultaMensalidadeSerializer,
 )
 
 
@@ -43,21 +49,21 @@ def dashboard(request):
         experimental=True,
         ativo=True
     )
-    for m in mensalidades:
-        m.atualizar_status()
+    registros = list(_mensalidades().filter(mes_referencia=mes_ref))
+    _atualizar_statuses(registros)
+    resumos = [m.resumo_financeiro() for m in registros]
+    total_recebido = sum(r['valor_pago'] for r in resumos)
+    total_pendente = sum(r['saldo_pendente'] for r in resumos if r['status'] == 'pendente')
+    total_atrasado = sum(r['saldo_pendente'] for r in resumos if r['status'] == 'atrasado')
 
-    
-
-    total_recebido = mensalidades.filter(status='pago').aggregate(total=Sum('valor'))['total'] or 0
-
-    total_pendente = mensalidades.filter(status='pendente').aggregate(total=Sum('valor'))['total'] or 0
-
-    total_atrasado = mensalidades.filter(status='atrasado') \
-        .aggregate(total=Sum('valor'))['total'] or 0
-
-    inadimplentes = mensalidades_atrasadas = mensalidades.filter(status='atrasado') \
-        .values('aluno', 'aluno__nome') \
-        .annotate(total=Sum('valor'))
+    agrupados = {}
+    for mensalidade, resumo in zip(registros, resumos):
+        if resumo['status'] == 'atrasado':
+            item = agrupados.setdefault(mensalidade.aluno_id, {
+                'aluno': mensalidade.aluno_id, 'aluno__nome': mensalidade.aluno.nome, 'total': 0,
+            })
+            item['total'] += resumo['saldo_pendente']
+    inadimplentes = list(agrupados.values())
     
     mensalidades_atrasadas = mensalidades_atrasadas = mensalidades.filter(status='atrasado')
     
@@ -67,11 +73,11 @@ def dashboard(request):
         .count()
     
     dados_grafico = (
-        Mensalidade.objects
-        .filter(status='pago')
-        .values('mes_referencia')
-        .annotate(total=Sum('valor'))
-        .order_by('mes_referencia')
+        Pagamento.objects
+        .filter(data_pagamento__lte=hoje)
+        .values('mensalidade__mes_referencia')
+        .annotate(total=Sum('valor_pago'))
+        .order_by('mensalidade__mes_referencia')
     )
 
     context = {
@@ -82,7 +88,7 @@ def dashboard(request):
         'inadimplentes': inadimplentes,
         'qtd_inadimplentes': qtd_inadimplentes,
         'mes_ref': mes_ref,
-        'grafico_labels': json.dumps([d['mes_referencia'] for d in dados_grafico]),
+        'grafico_labels': json.dumps([d['mensalidade__mes_referencia'] for d in dados_grafico]),
         'grafico_valores': json.dumps([float(d['total']) for d in dados_grafico]),
         'mensalidades_atrasadas': mensalidades_atrasadas,
         'alunos_experimentais': alunos_experimentais,
@@ -106,29 +112,14 @@ def dashboard_api(request):
         mes_referencia=mes_ref
     )
 
-    mensalidades.exclude(
-        status='pago'
-    ).filter(
-        data_vencimento__lt=hoje
-    ).update(status='atrasado')
+    registros = list(_mensalidades().filter(mes_referencia=mes_ref))
+    _atualizar_statuses(registros)
+    resumos = [m.resumo_financeiro() for m in registros]
+    total_recebido = sum(r['valor_pago'] for r in resumos)
 
-    mensalidades.exclude(
-        status='pago'
-    ).filter(
-        data_vencimento__gte=hoje
-    ).update(status='pendente')
-
-    total_recebido = mensalidades.filter(
-        status='pago'
-    ).aggregate(total=Sum('valor'))['total'] or 0
-
-    recebido_mes_anterior = (
-            Mensalidade.objects
-            .filter(
-                mes_referencia=mes_anterior,
-                status="pago",
-            )
-            .aggregate(total=Sum("valor"))["total"] or 0
+    recebido_mes_anterior = sum(
+        m.resumo_financeiro()['valor_pago']
+        for m in _mensalidades().filter(mes_referencia=mes_anterior)
     )
 
     diferenca_receita = total_recebido - recebido_mes_anterior
@@ -145,13 +136,8 @@ def dashboard_api(request):
     else:
         variacao_receita = None
 
-    total_pendente = mensalidades.filter(
-        status='pendente'
-    ).aggregate(total=Sum('valor'))['total'] or 0
-
-    total_atrasado = mensalidades.filter(
-        status='atrasado'
-    ).aggregate(total=Sum('valor'))['total'] or 0
+    total_pendente = sum(r['saldo_pendente'] for r in resumos if r['status'] == 'pendente')
+    total_atrasado = sum(r['saldo_pendente'] for r in resumos if r['status'] == 'atrasado')
 
     total_previsto = (
             total_recebido + total_pendente + total_atrasado
@@ -222,22 +208,21 @@ def dashboard_api(request):
         },
     })
 
+@transaction.atomic
 def registrar_pagamento(request, mensalidade_id):
-    mensalidade = get_object_or_404(Mensalidade, id=mensalidade_id)
+    mensalidade = get_object_or_404(Mensalidade.objects.select_for_update(), id=mensalidade_id)
 
     if request.method == 'POST':
         forma = request.POST.get('forma_pagamento')
         nota = request.POST.get('numero_nota')
 
-        Pagamento.objects.create(
-            mensalidade=mensalidade,
-            valor_pago=mensalidade.valor,
-            forma_pagamento=forma,
-            numero_nota=nota
-        )
-
-        mensalidade.status = 'pago'
-        mensalidade.save()
+        saldo = mensalidade.resumo_financeiro()['saldo_pendente']
+        if saldo > 0:
+            Pagamento.objects.create(
+                mensalidade=mensalidade, valor_pago=saldo, data_pagamento=date.today(),
+                forma_pagamento=forma, numero_nota=nota
+            )
+            mensalidade.recalcular_status()
 
         return redirect('dashboard')
 
@@ -257,31 +242,19 @@ def historico_aluno(request, aluno_id):
         'pagamentos': pagamentos
     })
 
+@transaction.atomic
 def efetivar_aluno(request, aluno_id):
-    aluno = get_object_or_404(Aluno, id=aluno_id)
+    aluno = get_object_or_404(Aluno.objects.select_for_update(), id=aluno_id)
     if aluno.experimental:
         aluno.experimental = False
-        aluno.save()
-
-        hoje = date.today()
-
-        mes_ref = hoje.strftime("%Y-%m")
-
-        data_vencimento = date(
-            hoje.year,
-            hoje.month,
-            aluno.dia_vencimento
-        )
-
-        Mensalidade.objects.create(
-            aluno=aluno,
-            valor=aluno.valor_mensalidade,
-            desconto=0,
-            data_vencimento=data_vencimento,
-            mes_referencia=mes_ref,
-            status='pendente'
-        )
+        aluno.save(update_fields=['experimental'])
+        try:
+            criar_mensalidade(aluno, date.today().replace(day=1))
+        except DjangoValidationError as exc:
+            transaction.set_rollback(True)
+            return JsonResponse({'erro': exc.messages}, status=400)
     return redirect('dashboard')
+
 
 @api_view(['GET', 'POST'])
 def lista_dados(request):
@@ -409,42 +382,125 @@ def editar_professor(request, id):
             status=200
         )
 
+def _mensalidades():
+    return Mensalidade.objects.select_related('aluno').prefetch_related('pagamento_set', 'multas')
+
+
+def _atualizar_statuses(mensalidades):
+    for mensalidade in mensalidades:
+        mensalidade.recalcular_status()
+
+
+@api_view(['GET', 'PATCH'])
+def configuracao_financeira_api(request):
+    config = ConfiguracaoFinanceira.atual()
+    serializer = ConfiguracaoFinanceiraSerializer(config)
+    if request.method == 'PATCH':
+        serializer = ConfiguracaoFinanceiraSerializer(config, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+    return Response(serializer.data)
+
+
+@api_view(['POST'])
+def gerar_mensalidades_api(request):
+    try:
+        resultado = gerar_mensalidades(request.data.get('mes'))
+    except DjangoValidationError as exc:
+        raise ValidationError({'erro': exc.messages})
+    return Response(resultado, status=201)
+
+
 @api_view(['GET'])
 def lista_mensalidades(request):
-    hoje = date.today()
-    mensalidades_ativas = Mensalidade.objects.filter(aluno__ativo=True)
-    mensalidades_ativas.exclude(status='pago').filter(
-        data_vencimento__lt=hoje
-    ).update(status='atrasado')
-    mensalidades_ativas.exclude(status='pago').filter(
-        data_vencimento__gte=hoje
-    ).update(status='pendente')
-    dados = mensalidades_ativas
-    serializer = MensalidadeSerializer(dados, many=True)
-    return Response(serializer.data)
+    dados = _mensalidades().all()
+    mes = request.query_params.get('mes')
+    aluno = request.query_params.get('aluno')
+    if mes:
+        dados = dados.filter(mes_referencia=mes)
+    if aluno:
+        dados = dados.filter(aluno_id=aluno)
+    dados = list(dados.order_by('-mes_referencia', 'aluno__nome', 'pk'))
+    _atualizar_statuses(dados)
+    return Response(MensalidadeSerializer(dados, many=True).data)
+
+
+@api_view(['GET', 'PATCH'])
+@transaction.atomic
+def detalhe_mensalidade_api(request, mensalidade_id):
+    mensalidade = get_object_or_404(Mensalidade.objects.select_for_update(), pk=mensalidade_id)
+    if request.method == 'PATCH':
+        serializer = MensalidadeSerializer(mensalidade, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        if 'juros_percentual' in serializer.validated_data or 'juros_tipo' in serializer.validated_data:
+            serializer.save(juros_removidos=False)
+        else:
+            serializer.save()
+    mensalidade.recalcular_status()
+    return Response(MensalidadeSerializer(mensalidade).data)
+
+
+@api_view(['POST'])
+@transaction.atomic
+def remover_juros_api(request, mensalidade_id):
+    mensalidade = get_object_or_404(Mensalidade.objects.select_for_update(), pk=mensalidade_id)
+    if not mensalidade.resumo_financeiro()['pode_remover_juros']:
+        raise ValidationError({'erro': 'Só é possível remover juros de mensalidade atrasada sem isenção anterior.'})
+    mensalidade.juros_removidos = True
+    mensalidade.save(update_fields=['juros_removidos'])
+    mensalidade.recalcular_status()
+    return Response(MensalidadeSerializer(mensalidade).data)
+
+
+@api_view(['GET', 'POST'])
+@transaction.atomic
+def multas_mensalidade_api(request, mensalidade_id):
+    mensalidade = get_object_or_404(Mensalidade.objects.select_for_update(), pk=mensalidade_id)
+    if request.method == 'POST':
+        serializer = MultaMensalidadeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save(mensalidade=mensalidade)
+        mensalidade.recalcular_status()
+        return Response(serializer.data, status=201)
+    return Response(MultaMensalidadeSerializer(mensalidade.multas.all(), many=True).data)
+
+
+@api_view(['GET', 'PATCH', 'DELETE'])
+@transaction.atomic
+def detalhe_multa_api(request, mensalidade_id, multa_id):
+    mensalidade = get_object_or_404(Mensalidade.objects.select_for_update(), pk=mensalidade_id)
+    multa = get_object_or_404(mensalidade.multas, pk=multa_id)
+    if request.method == 'DELETE':
+        multa.delete()
+        mensalidade.recalcular_status()
+        return Response(status=204)
+    if request.method == 'PATCH':
+        serializer = MultaMensalidadeSerializer(multa, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        mensalidade.recalcular_status()
+        return Response(serializer.data)
+    return Response(MultaMensalidadeSerializer(multa).data)
+
 
 @csrf_exempt
 @api_view(['POST'])
+@transaction.atomic
 def registrar_pagamento_api(request, mensalidade_id):
-
-    mensalidade = get_object_or_404(Mensalidade, id=mensalidade_id)
-
+    mensalidade = get_object_or_404(Mensalidade.objects.select_for_update(), id=mensalidade_id)
+    saldo = mensalidade.resumo_financeiro()['saldo_pendente']
+    if saldo <= 0:
+        raise ValidationError({'erro': 'A mensalidade não possui saldo pendente.'})
     dados_pagamento = request.data.copy()
-
     dados_pagamento['mensalidade'] = mensalidade.id
-    dados_pagamento['valor_pago'] = mensalidade.valor
-
+    dados_pagamento['valor_pago'] = saldo
+    # Nesta etapa, o endpoint legado registra a quitação integral na data atual.
+    dados_pagamento['data_pagamento'] = date.today().isoformat()
     serializer = PagamentoSerializer(data=dados_pagamento)
-
-    if serializer.is_valid():
-        serializer.save()
-
-        mensalidade.status = 'pago'
-        mensalidade.save()
-
-        return Response(serializer.data, status=201)
-
-    return Response(serializer.errors, status=400)
+    serializer.is_valid(raise_exception=True)
+    serializer.save()
+    mensalidade.recalcular_status()
+    return Response(serializer.data, status=201)
 
 class HorarioProfessorViewSet(viewsets.ModelViewSet):
     serializer_class = HorarioProfessorSerializer
