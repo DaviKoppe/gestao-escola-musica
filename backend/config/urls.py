@@ -7,7 +7,7 @@ from core.views import (
     HorarioProfessorViewSet, ExcecaoDisponibilidadeViewSet, disponibilidade_professor,
     RecorrenciaAulaViewSet, gerar_aulas_recorrentes_api, TurmaViewSet, FrequenciaAulaViewSet,
     configuracao_financeira_api, gerar_mensalidades_api, detalhe_mensalidade_api,
-    remover_juros_api, multas_mensalidade_api, detalhe_multa_api,
+    remover_juros_api, multas_mensalidade_api, detalhe_multa_api, PagamentoViewSet,
 )
 
 from rest_framework import permissions
@@ -27,6 +27,7 @@ schema_view = get_schema_view(
 )
 
 router = DefaultRouter()
+router.register('api/pagamentos', PagamentoViewSet, basename='pagamento')
 router.register('turmas', TurmaViewSet, basename='turma')
 router.register('frequencias-aulas', FrequenciaAulaViewSet, basename='frequencia-aula')
 

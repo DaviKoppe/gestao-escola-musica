@@ -1,5 +1,6 @@
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from .models import Aluno, Professor, Aula, Mensalidade, Pagamento, Curso, RecorrenciaAula, Turma, FrequenciaAula, ConfiguracaoFinanceira, MultaMensalidade
 from .services import gerar_mensalidades
 
@@ -73,10 +74,23 @@ class MultaMensalidadeAdmin(admin.ModelAdmin):
         return False
 
 
-admin.site.register(Pagamento)
+@admin.register(Pagamento)
 class PagamentoAdmin(admin.ModelAdmin):
-    list_display = ('aluno', 'valor_pago', 'data_pagamento', 'forma_pagamento')
-    list_filter = ('forma_pagamento',)
+    list_display = ('mensalidade', 'valor_pago', 'data_pagamento', 'forma_pagamento', 'numero_nota')
+    list_filter = ('forma_pagamento', 'data_pagamento')
+    search_fields = ('mensalidade__aluno__nome', 'numero_nota')
+    list_select_related = ('mensalidade__aluno',)
+
+    @transaction.atomic
+    def delete_queryset(self, request, queryset):
+        # O delete em lote do ORM não chama o delete de cada modelo.
+        # Bloqueia os pagamentos e as mensalidades em ordem determinística.
+        pagamentos = list(queryset.select_for_update(of=('self',)).order_by('pk'))
+        ids = {p.mensalidade_id for p in pagamentos}
+        mensalidades = list(Mensalidade.objects.select_for_update().filter(pk__in=ids).order_by('pk'))
+        queryset.filter(pk__in=[p.pk for p in pagamentos]).delete()
+        for mensalidade in mensalidades:
+            mensalidade.recalcular_status()
 
 @admin.register(Curso)
 class CursoAdmin(admin.ModelAdmin):

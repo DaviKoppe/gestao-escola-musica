@@ -406,7 +406,7 @@ from django.utils import timezone
 
 class Pagamento(models.Model):
     mensalidade = models.ForeignKey(Mensalidade, on_delete=models.CASCADE)
-    valor_pago = models.DecimalField(max_digits=10, decimal_places=2)
+    valor_pago = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal('0.01'))])
     data_pagamento = models.DateField(default=timezone.localdate)
 
     FORMA_PAGAMENTO_CHOICES = [
@@ -417,6 +417,40 @@ class Pagamento(models.Model):
 
     forma_pagamento = models.CharField(max_length=20, choices=FORMA_PAGAMENTO_CHOICES)
     numero_nota = models.CharField(max_length=100, blank=True, null=True)
+
+    class Meta:
+        ordering = ['-data_pagamento', '-id']
+        constraints = [
+            models.CheckConstraint(condition=models.Q(valor_pago__gt=0), name='pagamento_valor_positivo'),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.data_pagamento and self.data_pagamento > date.today():
+            raise ValidationError({'data_pagamento': 'A data do pagamento não pode estar no futuro.'})
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        # Bloqueia o pagamento existente e as cobranças afetadas, sempre
+        # em ordem de ID, para serializar alterações concorrentes de saldo.
+        anterior = None
+        if not self._state.adding:
+            anterior = Pagamento.objects.select_for_update().filter(pk=self.pk).values_list('mensalidade_id', flat=True).first()
+        ids = {self.mensalidade_id}
+        if anterior is not None:
+            ids.add(anterior)
+        mensalidades = list(Mensalidade.objects.select_for_update().filter(pk__in=ids).order_by('pk'))
+        super().save(*args, **kwargs)
+        for mensalidade in mensalidades:
+            mensalidade.recalcular_status()
+
+    @transaction.atomic
+    def delete(self, *args, **kwargs):
+        anterior = Pagamento.objects.select_for_update().get(pk=self.pk)
+        mensalidade = Mensalidade.objects.select_for_update().get(pk=anterior.mensalidade_id)
+        resultado = super().delete(*args, **kwargs)
+        mensalidade.recalcular_status()
+        return resultado
 
     def __str__(self):
         return f"{self.mensalidade} - {self.valor_pago}"

@@ -1,3 +1,5 @@
+from datetime import date
+from decimal import Decimal
 from rest_framework import serializers
 from .models import Aluno, Curso, Mensalidade, Pagamento, Professor, HorarioProfessor, ExcecaoDisponibilidade, Aula, RecorrenciaAula, Turma, FrequenciaAula, ConfiguracaoFinanceira, MultaMensalidade
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -121,9 +123,30 @@ class MultaMensalidadeSerializer(serializers.ModelSerializer):
         return value
 
 
+class PagamentoSerializer(serializers.ModelSerializer):
+    aluno = serializers.IntegerField(source='mensalidade.aluno_id', read_only=True)
+    aluno_nome = serializers.CharField(source='mensalidade.aluno.nome', read_only=True)
+    mes_referencia = serializers.CharField(source='mensalidade.mes_referencia', read_only=True)
+    valor_pago = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal('0.01'))
+    data_pagamento = serializers.DateField(required=False, default=date.today)
+
+    class Meta:
+        model = Pagamento
+        fields = [
+            'id', 'mensalidade', 'aluno', 'aluno_nome', 'mes_referencia',
+            'valor_pago', 'data_pagamento', 'forma_pagamento', 'numero_nota',
+        ]
+
+    def validate_data_pagamento(self, value):
+        if value > date.today():
+            raise serializers.ValidationError('A data do pagamento não pode estar no futuro.')
+        return value
+
+
 class MensalidadeSerializer(serializers.ModelSerializer):
     aluno_nome = serializers.CharField(source='aluno.nome', read_only=True)
     multas = MultaMensalidadeSerializer(many=True, read_only=True)
+    pagamentos = PagamentoSerializer(source='pagamento_set', many=True, read_only=True)
     valor = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0)
     desconto = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0, required=False)
     juros_percentual = serializers.DecimalField(max_digits=7, decimal_places=4, min_value=0, required=False)
@@ -135,6 +158,8 @@ class MensalidadeSerializer(serializers.ModelSerializer):
     saldo_pendente = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
     valor_excedente = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
     pode_remover_juros = serializers.BooleanField(read_only=True)
+    parcialmente_pago = serializers.BooleanField(read_only=True)
+    possui_excedente = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Mensalidade
@@ -144,6 +169,7 @@ class MensalidadeSerializer(serializers.ModelSerializer):
             'juros_percentual', 'juros_tipo', 'juros_removidos', 'multas',
             'valor_base', 'valor_juros', 'valor_multas', 'valor_total',
             'valor_pago', 'saldo_pendente', 'valor_excedente', 'pode_remover_juros',
+            'parcialmente_pago', 'possui_excedente', 'pagamentos',
         ]
         read_only_fields = ['aluno', 'mes_referencia', 'status', 'modalidade', 'juros_removidos']
 
@@ -163,17 +189,6 @@ class MensalidadeSerializer(serializers.ModelSerializer):
             dados[campo] = format(valor, '.2f') if hasattr(valor, 'quantize') else valor
         return dados
 
-
-class PagamentoSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = Pagamento
-        fields = [
-            'mensalidade',
-            'valor_pago',
-            'data_pagamento',
-            'forma_pagamento',
-            'numero_nota'
-        ]
 
 class HorarioProfessorSerializer(serializers.ModelSerializer):
     professor_nome = serializers.CharField(

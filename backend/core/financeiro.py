@@ -68,6 +68,8 @@ def calcular_mensalidade(mensalidade, referencia=None):
         'valor_pago': pago,
         'saldo_pendente': saldo,
         'valor_excedente': excedente,
+        'possui_excedente': excedente > ZERO,
+        'parcialmente_pago': pago > ZERO and saldo > ZERO,
         'status': status,
         'pode_remover_juros': status == 'atrasado' and not mensalidade.juros_removidos,
     }

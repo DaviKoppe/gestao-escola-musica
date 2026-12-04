@@ -1,6 +1,7 @@
 from django.shortcuts import render
 from django.shortcuts import redirect, get_object_or_404
 from datetime import date, timedelta, datetime
+from decimal import Decimal
 from django.utils.dateparse import parse_date
 from .models import Aluno, Mensalidade, Pagamento, Professor, Curso
 from django.db.models import Sum, Count, Q
@@ -11,9 +12,10 @@ from rest_framework import status, viewsets
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
+from rest_framework import serializers as drf_serializers
 from rest_framework.exceptions import ValidationError
 from .services import gerar_aulas_recorrentes, gerar_mensalidades, criar_mensalidade
-from django.db import transaction
+from django.db import transaction, models
 from django.core.exceptions import ValidationError as DjangoValidationError
 from .serializers import AlunoSerializer, CursoSerializer, MensalidadeSerializer, PagamentoSerializer, ProfessorSerializer
 from django.views.decorators.csrf import csrf_exempt
@@ -139,9 +141,9 @@ def dashboard_api(request):
     total_pendente = sum(r['saldo_pendente'] for r in resumos if r['status'] == 'pendente')
     total_atrasado = sum(r['saldo_pendente'] for r in resumos if r['status'] == 'atrasado')
 
-    total_previsto = (
-            total_recebido + total_pendente + total_atrasado
-    )
+    total_previsto = sum((r['valor_total'] for r in resumos), Decimal('0.00'))
+    total_excedente = sum((r['valor_excedente'] for r in resumos), Decimal('0.00'))
+    recebido_aplicado = total_recebido - total_excedente
 
     quantidade_mensalidades = mensalidades.count()
     quantidade_pagas = mensalidades.filter(status='pago').count()
@@ -156,7 +158,7 @@ def dashboard_api(request):
 
     if total_previsto > 0:
         taxa_recebimento = round(
-            float(total_recebido / total_previsto * 100), 2
+            float(recebido_aplicado / total_previsto * 100), 2
         )
         taxa_inadimplencia = round(
             float(total_atrasado / total_previsto * 100), 2
@@ -177,6 +179,8 @@ def dashboard_api(request):
 
         "receitas": {
             "recebido": float(total_recebido),
+            "recebido_aplicado": float(recebido_aplicado),
+            "excedente": float(total_excedente),
             "pendente": float(total_pendente),
             "atrasado": float(total_atrasado),
             "previsto": float(total_previsto),
@@ -185,6 +189,8 @@ def dashboard_api(request):
         "mensalidades": {
             "total": quantidade_mensalidades,
             "pagas": quantidade_pagas,
+            "parcialmente_pagas": sum(r['parcialmente_pago'] for r in resumos),
+            "com_excedente": sum(r['possui_excedente'] for r in resumos),
             "pendentes": quantidade_pendentes,
             "atrasadas": quantidade_atrasadas,
         },
@@ -218,11 +224,13 @@ def registrar_pagamento(request, mensalidade_id):
 
         saldo = mensalidade.resumo_financeiro()['saldo_pendente']
         if saldo > 0:
-            Pagamento.objects.create(
-                mensalidade=mensalidade, valor_pago=saldo, data_pagamento=date.today(),
-                forma_pagamento=forma, numero_nota=nota
-            )
-            mensalidade.recalcular_status()
+            serializer = PagamentoSerializer(data={
+                'mensalidade': mensalidade.pk, 'valor_pago': saldo,
+                'data_pagamento': date.today(), 'forma_pagamento': forma, 'numero_nota': nota,
+            })
+            if not serializer.is_valid():
+                return JsonResponse(serializer.errors, status=400)
+            serializer.save()
 
         return redirect('dashboard')
 
@@ -234,8 +242,8 @@ def historico_aluno(request, aluno_id):
     aluno = get_object_or_404(Aluno, id=aluno_id)
 
     pagamentos = Pagamento.objects.filter(
-        mensalidade__aluno = aluno
-    ).order_by('-data_pagamento')
+        mensalidade__aluno=aluno
+    ).select_related('mensalidade').order_by('-data_pagamento', '-pk')
 
     return render(request, 'historico_aluno.html',{
         'aluno': aluno,
@@ -383,12 +391,22 @@ def editar_professor(request, id):
         )
 
 def _mensalidades():
-    return Mensalidade.objects.select_related('aluno').prefetch_related('pagamento_set', 'multas')
+    return Mensalidade.objects.select_related('aluno').prefetch_related(
+        models.Prefetch('pagamento_set', queryset=Pagamento.objects.select_related('mensalidade__aluno')),
+        'multas',
+    )
 
 
 def _atualizar_statuses(mensalidades):
+    # Não sobrescreve o status calculado por uma operação concorrente
+    # usando pagamentos antigos carregados antes do bloqueio.
     for mensalidade in mensalidades:
-        mensalidade.recalcular_status()
+        status_calculado = mensalidade.resumo_financeiro()['status']
+        if status_calculado != mensalidade.status:
+            with transaction.atomic():
+                atual = Mensalidade.objects.select_for_update().get(pk=mensalidade.pk)
+                atual.recalcular_status()
+                mensalidade.status = atual.status
 
 
 @api_view(['GET', 'PATCH'])
@@ -483,24 +501,131 @@ def detalhe_multa_api(request, mensalidade_id, multa_id):
     return Response(MultaMensalidadeSerializer(multa).data)
 
 
-@csrf_exempt
+def _resposta_pagamento(pagamento, status_http=200, anterior_id=None):
+    dados = dict(PagamentoSerializer(pagamento).data)
+    mensalidade = _mensalidades().get(pk=pagamento.mensalidade_id)
+    dados['resumo_mensalidade'] = MensalidadeSerializer(mensalidade).data
+    if anterior_id is not None and anterior_id != pagamento.mensalidade_id:
+        anterior = _mensalidades().get(pk=anterior_id)
+        dados['resumo_mensalidade_anterior'] = MensalidadeSerializer(anterior).data
+    return Response(dados, status=status_http)
+
+
 @api_view(['POST'])
 @transaction.atomic
 def registrar_pagamento_api(request, mensalidade_id):
     mensalidade = get_object_or_404(Mensalidade.objects.select_for_update(), id=mensalidade_id)
-    saldo = mensalidade.resumo_financeiro()['saldo_pendente']
-    if saldo <= 0:
-        raise ValidationError({'erro': 'A mensalidade não possui saldo pendente.'})
-    dados_pagamento = request.data.copy()
-    dados_pagamento['mensalidade'] = mensalidade.id
-    dados_pagamento['valor_pago'] = saldo
-    # Nesta etapa, o endpoint legado registra a quitação integral na data atual.
-    dados_pagamento['data_pagamento'] = date.today().isoformat()
-    serializer = PagamentoSerializer(data=dados_pagamento)
+    dados = request.data.copy()
+    dados['mensalidade'] = mensalidade.pk
+    if 'valor_pago' not in dados:
+        # Compatibilidade com a tela antiga: sem valor, quita o saldo atual.
+        if 'data_pagamento' in dados:
+            data_pagamento = drf_serializers.DateField().run_validation(dados['data_pagamento'])
+            if data_pagamento != date.today():
+                raise ValidationError({'valor_pago': 'Informe o valor para registrar pagamento em outra data.'})
+        saldo = mensalidade.resumo_financeiro()['saldo_pendente']
+        if saldo <= 0:
+            raise ValidationError({'erro': 'A mensalidade não possui saldo pendente.'})
+        dados['valor_pago'] = saldo
+    serializer = PagamentoSerializer(data=dados)
     serializer.is_valid(raise_exception=True)
-    serializer.save()
-    mensalidade.recalcular_status()
-    return Response(serializer.data, status=201)
+    pagamento = serializer.save()
+    return _resposta_pagamento(pagamento, status_http=201)
+
+
+class PagamentoPaginacao(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+
+
+class PagamentoViewSet(viewsets.ModelViewSet):
+    serializer_class = PagamentoSerializer
+    pagination_class = PagamentoPaginacao
+
+    def get_queryset(self):
+        queryset = Pagamento.objects.select_related('mensalidade__aluno').all()
+        if self.action != 'list':
+            return queryset
+        parametros = self.request.query_params
+        for parametro, campo in (('mensalidade', 'mensalidade_id'), ('aluno', 'mensalidade__aluno_id')):
+            valor = parametros.get(parametro)
+            if valor is not None:
+                try:
+                    valor = int(valor)
+                    if valor <= 0:
+                        raise ValueError
+                except (ValueError, TypeError):
+                    raise ValidationError({parametro: 'Informe um ID inteiro positivo.'})
+                queryset = queryset.filter(**{campo: valor})
+        mes = parametros.get('mes')
+        if mes is not None:
+            try:
+                if len(mes) != 7:
+                    raise ValueError
+                date.fromisoformat(mes + '-01')
+            except ValueError:
+                raise ValidationError({'mes': 'Use o formato AAAA-MM.'})
+            queryset = queryset.filter(mensalidade__mes_referencia=mes)
+        forma = parametros.get('forma_pagamento')
+        if forma is not None:
+            if forma not in dict(Pagamento.FORMA_PAGAMENTO_CHOICES):
+                raise ValidationError({'forma_pagamento': 'Forma de pagamento inválida.'})
+            queryset = queryset.filter(forma_pagamento=forma)
+
+        datas = {}
+        for parametro, campo in (('data_inicio', 'data_pagamento__gte'), ('data_fim', 'data_pagamento__lte')):
+            valor = parametros.get(parametro)
+            if valor is not None:
+                try:
+                    data_validada = date.fromisoformat(valor)
+                    if data_validada.isoformat() != valor:
+                        raise ValueError
+                except ValueError:
+                    raise ValidationError({parametro: 'Use o formato AAAA-MM-DD.'})
+                datas[parametro] = data_validada
+                queryset = queryset.filter(**{campo: data_validada})
+        if 'data_inicio' in datas and 'data_fim' in datas and datas['data_inicio'] > datas['data_fim']:
+            raise ValidationError({'data_inicio': 'A data inicial não pode ser posterior à data final.'})
+        return queryset
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        if 'page' in request.query_params or 'page_size' in request.query_params:
+            pagina = self.paginate_queryset(queryset)
+            if pagina is not None:
+                return self.get_paginated_response(self.get_serializer(pagina, many=True).data)
+        return Response(self.get_serializer(queryset, many=True).data)
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        pagamento = serializer.save()
+        return _resposta_pagamento(pagamento, status_http=201)
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        parcial = kwargs.pop('partial', False)
+        pagamento = get_object_or_404(Pagamento.objects.select_for_update(), pk=kwargs['pk'])
+        self.check_object_permissions(request, pagamento)
+        anterior_id = pagamento.mensalidade_id
+        # PUT também deve preservar a data original caso o campo seja omitido.
+        dados = request.data.copy()
+        if 'data_pagamento' not in dados:
+            dados['data_pagamento'] = pagamento.data_pagamento.isoformat()
+        serializer = self.get_serializer(pagamento, data=dados, partial=parcial)
+        serializer.is_valid(raise_exception=True)
+        pagamento = serializer.save()
+        return _resposta_pagamento(pagamento, anterior_id=anterior_id)
+
+    @transaction.atomic
+    def destroy(self, request, *args, **kwargs):
+        pagamento = get_object_or_404(Pagamento.objects.select_for_update(), pk=kwargs['pk'])
+        self.check_object_permissions(request, pagamento)
+        pagamento.delete()
+        return Response(status=204)
+
 
 class HorarioProfessorViewSet(viewsets.ModelViewSet):
     serializer_class = HorarioProfessorSerializer

@@ -753,3 +753,254 @@ class FinanceiroTests(APITestCase):
         self.assertEqual(antiga.modalidade, 'individual')
         self.assertEqual(str(nova.valor), '140.00')
         self.assertEqual(nova.modalidade, 'turma')
+
+
+class PagamentosTests(APITestCase):
+    def setUp(self):
+        from .models import Pagamento
+        self.Pagamento = Pagamento
+        self.curso = Curso.objects.create(nome='Guitarra')
+        self.aluno = Aluno.objects.create(
+            nome='Aluno pagador', curso=self.curso, data_nascimento=date(2000, 1, 1),
+            telefone='21999999999', endereco='Rua', dia_vencimento=10, experimental=True,
+        )
+        self.hoje = date.today()
+        self.mensalidade = self.cobranca(self.aluno, '2026-11')
+        self.lista = reverse('pagamento-list')
+
+    def cobranca(self, aluno, mes, **kwargs):
+        return Mensalidade.objects.create(aluno=aluno, mes_referencia=mes, **{
+            'valor': '200.00', 'data_vencimento': self.hoje + timedelta(days=5),
+            'juros_percentual': '0', 'juros_tipo': 'unico', **kwargs,
+        })
+
+    def registrar(self, valor, **kwargs):
+        resposta = self.client.post(self.lista, {
+            'mensalidade': self.mensalidade.pk, 'valor_pago': valor,
+            'forma_pagamento': 'pix', **kwargs,
+        }, format='json')
+        self.assertEqual(resposta.status_code, 201, resposta.data)
+        return resposta.data
+
+    def detalhe(self, pagamento_id):
+        return reverse('pagamento-detail', args=[pagamento_id])
+
+    def resumo(self, mensalidade=None):
+        return self.client.get(reverse('detalhe-mensalidade', args=[(mensalidade or self.mensalidade).pk])).data
+
+    def test_pagamentos_parciais_quitam_sem_apagar_historico(self):
+        primeiro = self.registrar('80.00')
+        resumo = primeiro['resumo_mensalidade']
+        self.assertEqual(resumo['saldo_pendente'], '120.00')
+        self.assertTrue(resumo['parcialmente_pago'])
+        self.assertEqual(resumo['status'], 'pendente')
+        segundo = self.registrar('120.00', forma_pagamento='dinheiro')
+        resumo = segundo['resumo_mensalidade']
+        self.assertEqual(resumo['status'], 'pago')
+        self.assertEqual(resumo['saldo_pendente'], '0.00')
+        self.assertFalse(resumo['parcialmente_pago'])
+        self.assertEqual(len(resumo['pagamentos']), 2)
+        self.assertEqual(self.Pagamento.objects.count(), 2)
+        self.mensalidade.refresh_from_db()
+        self.assertEqual(self.mensalidade.status, 'pago')
+
+    def test_parcial_atrasado_continua_atrasado(self):
+        self.mensalidade.data_vencimento = self.hoje - timedelta(days=3)
+        self.mensalidade.save(update_fields=['data_vencimento'])
+        resumo = self.registrar('50.00')['resumo_mensalidade']
+        self.assertEqual(resumo['status'], 'atrasado')
+        self.assertTrue(resumo['parcialmente_pago'])
+        self.assertEqual(resumo['saldo_pendente'], '150.00')
+
+    def test_excedente_nao_transfere_credito_para_outra_mensalidade(self):
+        outra = self.cobranca(self.aluno, '2026-12')
+        self.registrar('200.00')
+        resumo = self.registrar('25.00')['resumo_mensalidade']
+        self.assertEqual(resumo['valor_pago'], '225.00')
+        self.assertEqual(resumo['valor_excedente'], '25.00')
+        self.assertTrue(resumo['possui_excedente'])
+        self.assertEqual(resumo['status'], 'pago')
+        self.assertEqual(self.resumo(outra)['saldo_pendente'], '200.00')
+
+    def test_edicao_de_valor_reabre_mensalidade_e_corrige_historico(self):
+        pagamento = self.registrar('200.00')
+        resposta = self.client.patch(self.detalhe(pagamento['id']), {
+            'valor_pago': '90.00', 'forma_pagamento': 'cartao', 'numero_nota': '123',
+        }, format='json')
+        self.assertEqual(resposta.status_code, 200, resposta.data)
+        self.assertEqual(resposta.data['resumo_mensalidade']['saldo_pendente'], '110.00')
+        self.assertEqual(resposta.data['forma_pagamento'], 'cartao')
+        self.assertEqual(resposta.data['numero_nota'], '123')
+        self.mensalidade.refresh_from_db()
+        self.assertEqual(self.mensalidade.status, 'pendente')
+
+    def test_edicao_de_data_recalcula_juros_sem_capitalizacao(self):
+        self.mensalidade.data_vencimento = self.hoje - timedelta(days=4)
+        self.mensalidade.juros_tipo = 'diario'
+        self.mensalidade.juros_percentual = '1.00'
+        self.mensalidade.save()
+        pagamento = self.registrar('100.00', data_pagamento=(self.hoje - timedelta(days=2)).isoformat())
+        self.assertEqual(pagamento['resumo_mensalidade']['valor_juros'], '6.00')
+        resposta = self.client.patch(self.detalhe(pagamento['id']), {
+            'data_pagamento': (self.hoje - timedelta(days=5)).isoformat(),
+        }, format='json')
+        self.assertEqual(resposta.status_code, 200, resposta.data)
+        self.assertEqual(resposta.data['resumo_mensalidade']['valor_juros'], '4.00')
+
+    def test_transferir_pagamento_recalcula_as_duas_mensalidades(self):
+        outra = self.cobranca(self.aluno, '2026-12')
+        pagamento = self.registrar('200.00')
+        resposta = self.client.patch(self.detalhe(pagamento['id']), {
+            'mensalidade': outra.pk,
+        }, format='json')
+        self.assertEqual(resposta.status_code, 200, resposta.data)
+        self.assertEqual(resposta.data['resumo_mensalidade']['status'], 'pago')
+        self.assertEqual(resposta.data['resumo_mensalidade_anterior']['saldo_pendente'], '200.00')
+        self.mensalidade.refresh_from_db()
+        outra.refresh_from_db()
+        self.assertEqual(self.mensalidade.status, 'pendente')
+        self.assertEqual(outra.status, 'pago')
+
+    def test_exclusao_reabre_cobranca_atrasada_e_preserva_outros_pagamentos(self):
+        self.mensalidade.data_vencimento = self.hoje - timedelta(days=1)
+        self.mensalidade.save(update_fields=['data_vencimento'])
+        primeiro = self.registrar('80.00')
+        segundo = self.registrar('120.00')
+        resposta = self.client.delete(self.detalhe(segundo['id']))
+        self.assertEqual(resposta.status_code, 204)
+        self.assertEqual(self.resumo()['saldo_pendente'], '120.00')
+        self.assertEqual(self.resumo()['status'], 'atrasado')
+        self.assertEqual(self.Pagamento.objects.get().pk, primeiro['id'])
+        self.assertEqual(self.client.get(self.detalhe(segundo['id'])).status_code, 404)
+
+    def test_exclusao_recalcula_juros_historicos(self):
+        self.mensalidade.data_vencimento = self.hoje - timedelta(days=4)
+        self.mensalidade.juros_tipo = 'diario'
+        self.mensalidade.juros_percentual = '1.00'
+        self.mensalidade.save()
+        pagamento = self.registrar('100.00', data_pagamento=(self.hoje - timedelta(days=5)).isoformat())
+        self.assertEqual(pagamento['resumo_mensalidade']['valor_juros'], '4.00')
+        self.assertEqual(self.client.delete(self.detalhe(pagamento['id'])).status_code, 204)
+        self.assertEqual(self.resumo()['valor_juros'], '8.00')
+
+    def test_legacy_aceita_valor_explicito_e_quita_saldo_sem_valor(self):
+        url = reverse('registrar_pagamento_api', args=[self.mensalidade.pk])
+        primeiro = self.client.post(url, {'forma_pagamento': 'pix', 'valor_pago': '70.00'}, format='json')
+        self.assertEqual(primeiro.status_code, 201, primeiro.data)
+        self.assertEqual(primeiro.data['resumo_mensalidade']['saldo_pendente'], '130.00')
+        segundo = self.client.post(url, {'forma_pagamento': 'pix'}, format='json')
+        self.assertEqual(segundo.status_code, 201, segundo.data)
+        self.assertEqual(segundo.data['valor_pago'], '130.00')
+        self.assertEqual(segundo.data['resumo_mensalidade']['status'], 'pago')
+
+    def test_legacy_exige_valor_para_pagamento_retroativo(self):
+        resposta = self.client.post(reverse('registrar_pagamento_api', args=[self.mensalidade.pk]), {
+            'forma_pagamento': 'pix', 'data_pagamento': (self.hoje - timedelta(days=1)).isoformat(),
+        }, format='json')
+        self.assertEqual(resposta.status_code, 400)
+        self.assertFalse(self.Pagamento.objects.exists())
+
+    def test_valida_valores_datas_e_forma_de_pagamento(self):
+        for campo, valor in (
+            ('valor_pago', '0.00'), ('valor_pago', '-10.00'), ('valor_pago', '0.001'),
+            ('data_pagamento', (self.hoje + timedelta(days=1)).isoformat()),
+            ('forma_pagamento', 'invalida'), ('mensalidade', 999999),
+        ):
+            with self.subTest(campo=campo, valor=valor):
+                payload = {'mensalidade': self.mensalidade.pk, 'valor_pago': '20.00', 'forma_pagamento': 'pix'}
+                payload[campo] = valor
+                resposta = self.client.post(self.lista, payload, format='json')
+                self.assertEqual(resposta.status_code, 400, resposta.data)
+        self.assertFalse(self.Pagamento.objects.exists())
+
+    def test_edicao_invalida_nao_altera_pagamento(self):
+        pagamento = self.registrar('80.00')
+        resposta = self.client.patch(self.detalhe(pagamento['id']), {'valor_pago': '-1.00'}, format='json')
+        self.assertEqual(resposta.status_code, 400)
+        self.assertEqual(self.resumo()['valor_pago'], '80.00')
+
+    def test_historico_filtra_aluno_mensalidade_mes_forma_e_periodo(self):
+        primeiro = self.registrar('40.00', data_pagamento=(self.hoje - timedelta(days=2)).isoformat())
+        segundo = self.registrar('50.00', forma_pagamento='dinheiro')
+        outro = Aluno.objects.create(nome='Outro', curso=self.curso, data_nascimento=date(2000, 1, 1),
+            telefone='21999999999', endereco='Rua', dia_vencimento=10, experimental=True)
+        outra = self.cobranca(outro, '2026-12')
+        terceiro = self.registrar('60.00', mensalidade=outra.pk)
+        for filtro, ids in [
+            ({'aluno': self.aluno.pk}, [segundo['id'], primeiro['id']]),
+            ({'mensalidade': self.mensalidade.pk}, [segundo['id'], primeiro['id']]),
+            ({'mes': '2026-12'}, [terceiro['id']]),
+            ({'forma_pagamento': 'dinheiro'}, [segundo['id']]),
+            ({'data_inicio': self.hoje.isoformat(), 'data_fim': self.hoje.isoformat()}, [terceiro['id'], segundo['id']]),
+        ]:
+            resposta = self.client.get(self.lista, filtro)
+            self.assertEqual(resposta.status_code, 200, resposta.data)
+            self.assertEqual([item['id'] for item in resposta.data], ids)
+        detalhe = self.client.get(self.detalhe(primeiro['id']))
+        self.assertEqual(detalhe.data['aluno_nome'], self.aluno.nome)
+
+    def test_historico_aluno_inativo_e_paginacao(self):
+        self.registrar('10.00')
+        self.registrar('20.00')
+        self.aluno.ativo = False
+        self.aluno.save(update_fields=['ativo'])
+        resposta = self.client.get(self.lista, {'aluno': self.aluno.pk, 'page': 1, 'page_size': 1})
+        self.assertEqual(resposta.status_code, 200)
+        self.assertEqual(resposta.data['count'], 2)
+        self.assertEqual(len(resposta.data['results']), 1)
+        self.assertEqual(len(self.resumo()['pagamentos']), 2)
+
+    def test_dashboard_excedente_nao_inflaciona_previsao(self):
+        self.registrar('250.00')
+        resposta = self.client.get(reverse('dashboard_api'), {'mes': self.mensalidade.mes_referencia})
+        dados = resposta.json()
+        self.assertEqual(dados['receitas']['recebido'], 250.0)
+        self.assertEqual(dados['receitas']['recebido_aplicado'], 200.0)
+        self.assertEqual(dados['receitas']['excedente'], 50.0)
+        self.assertEqual(dados['receitas']['previsto'], 200.0)
+        self.assertEqual(dados['indicadores']['taxa_recebimento'], 100.0)
+        self.assertEqual(dados['mensalidades']['com_excedente'], 1)
+
+    def test_dashboard_pagamento_parcial_e_recalculo_apos_exclusao(self):
+        pagamento = self.registrar('80.00')
+        url = reverse('dashboard_api')
+        filtros = {'mes': self.mensalidade.mes_referencia}
+        dados = self.client.get(url, filtros).json()
+        self.assertEqual(dados['receitas']['recebido'], 80.0)
+        self.assertEqual(dados['receitas']['pendente'], 120.0)
+        self.assertEqual(dados['mensalidades']['parcialmente_pagas'], 1)
+        self.client.delete(self.detalhe(pagamento['id']))
+        dados = self.client.get(url, filtros).json()
+        self.assertEqual(dados['receitas']['recebido'], 0.0)
+        self.assertEqual(dados['receitas']['pendente'], 200.0)
+        self.assertEqual(dados['mensalidades']['parcialmente_pagas'], 0)
+
+    def test_put_preserva_data_e_atualiza_pagamento(self):
+        data = (self.hoje - timedelta(days=1)).isoformat()
+        pagamento = self.registrar('70.00', data_pagamento=data)
+        resposta = self.client.put(self.detalhe(pagamento['id']), {
+            'mensalidade': self.mensalidade.pk, 'valor_pago': '75.00', 'forma_pagamento': 'pix',
+        }, format='json')
+        self.assertEqual(resposta.status_code, 200, resposta.data)
+        self.assertEqual(resposta.data['data_pagamento'], data)
+        self.assertEqual(resposta.data['resumo_mensalidade']['saldo_pendente'], '125.00')
+
+    def test_filtros_invalidos_retornam_400(self):
+        for filtro in ({'aluno': 'abc'}, {'mes': '2026-13'}, {'data_inicio': '2026-02-30'},
+                       {'data_inicio': '2026-12-02', 'data_fim': '2026-12-01'}, {'forma_pagamento': 'x'}):
+            self.assertEqual(self.client.get(self.lista, filtro).status_code, 400)
+
+    def test_edicao_e_exclusao_pelo_modelo_recalculam_status(self):
+        pagamento = self.registrar('200.00')
+        obj = self.Pagamento.objects.get(pk=pagamento['id'])
+        obj.valor_pago = '50.00'
+        obj.save(update_fields=['valor_pago'])
+        self.mensalidade.refresh_from_db()
+        self.assertEqual(self.mensalidade.status, 'pendente')
+        obj.valor_pago = '200.00'
+        obj.save(update_fields=['valor_pago'])
+        self.mensalidade.refresh_from_db()
+        self.assertEqual(self.mensalidade.status, 'pago')
+        obj.delete()
+        self.mensalidade.refresh_from_db()
+        self.assertEqual(self.mensalidade.status, 'pendente')
