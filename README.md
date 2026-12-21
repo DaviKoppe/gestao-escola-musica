@@ -10,6 +10,8 @@ Consulte [as instruções de instalação, perfis e implantação](SEGURANCA.md)
 
 Consulte [o contrato financeiro e o roteiro de migração](FINANCEIRO.md) para pagamentos, auditoria, efetivação e geração mensal.
 
+Consulte [o fluxo acadêmico e os cuidados com o histórico](ACADEMICO.md) antes de aplicar a migration 0011.
+
 ## 🛠️ Tecnologias
 
 - Python

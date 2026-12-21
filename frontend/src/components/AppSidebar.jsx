@@ -28,6 +28,7 @@ const itens = [
     { acesso: "academico", titulo: "Alunos", url: "/alunos", icone: faUsers },
     { acesso: "academico", titulo: "Professores", url: "/professores", icone: faChalkboardUser },
     { acesso: "academico", titulo: "Aulas", url: "/aulas", icone: faCalendarCheck },
+    { titulo: "Disponibilidade", url: "/disponibilidade", icone: faCalendarCheck },
     { acesso: "academico", titulo: "Cursos", url: "/cursos", icone: faGuitar },
     { acesso: "financeiro", titulo: "Mensalidades", url: "/mensalidades", icone: faDollarSign },
     { acesso: "agenda_propria", titulo: "Minha agenda", url: "/agenda", icone: faCalendarCheck },

@@ -17,6 +17,7 @@ const botaoPerigo =
 const botaoSucesso =
     "px-3 py-1.5 rounded-md bg-green-500 text-white text-sm font-medium hover:bg-green-600 transition-colors";
 function Alunos() {
+    const [experimental, setExperimental] = useState(false)
     const [alunos, setAlunos] = useState([])
     const [cursos, setCursos] = useState([])
     const [mensalidades, setMensalidades] = useState([])
@@ -41,6 +42,7 @@ function Alunos() {
 
 
     function abrirModalNovoAluno() {
+        setExperimental(false)
         setErro("")
         setAluno(new Aluno())
         setIdAlunoEditando(null)
@@ -49,6 +51,7 @@ function Alunos() {
 
     function addAluno() {
         const novoAluno = {
+            experimental,
             nome: aluno.nome,
             curso: aluno.curso,
             valor_mensalidade: aluno.mensalidade === "" ? null : aluno.mensalidade,
@@ -104,8 +107,9 @@ function Alunos() {
         }
     }
 
-    const atualizarAluno = () => {
+    const atualizarAluno = (confirmar_turmas = []) => {
         const alunoAtualizado = {
+            confirmar_turmas,
             nome: aluno.nome,
             curso: aluno.curso,
             valor_mensalidade: aluno.mensalidade === "" ? null : aluno.mensalidade,
@@ -122,7 +126,15 @@ function Alunos() {
                 setAluno(new Aluno())
                 setModalAberto(false)
             })
-            .catch(error => setErro(mensagemFinanceira(error)))
+            .catch(error => {
+                const turmas = error.response?.data?.confirmar_turmas
+                if (turmas?.[0]?.id) {
+                    const nomes = turmas.map(t => t.nome + " (#" + t.id + ")").join(", ")
+                    if (window.confirm("Trocar de curso e encerrar os vínculos com " + nomes + "?")) {
+                        atualizarAluno(turmas.map(t => Number(t.id)))
+                    }
+                } else setErro(mensagemFinanceira(error))
+            })
     }
 
     return (
@@ -149,7 +161,7 @@ function Alunos() {
                             <div className="flex items-center justify-between gap-4">
                                 <div>
                                     <p className="font-medium text-gray-800">{aluno.nome}</p>
-                                    <p className="text-sm text-gray-500">{aluno.curso_nome} · R$ {aluno.valor_mensalidade}</p>
+                                    <p className="text-sm text-gray-500">{aluno.curso_nome} · {aluno.experimental ? "Experimental" : "Regular"} · R$ {aluno.valor_mensalidade}</p>
                                 </div>
 
                                 <div className="flex gap-2 shrink-0">
@@ -225,11 +237,15 @@ function Alunos() {
                 />
 
                 <div className="flex gap-3 mt-4">
-                    <button onClick={addAluno} className={botaoPrimario}>
-                        Salvar aluno
-                    </button>
-                    {idAlunoEditando !== null && (
-                        <button onClick={atualizarAluno} className={botaoSecundario}>
+                    {idAlunoEditando === null ? <>
+                        <label><input type="checkbox" checked={experimental} onChange={e => setExperimental(e.target.checked)} />
+                            {" "}Cadastro experimental (sem mensalidade inicial)
+                        </label>
+                        <button onClick={addAluno} className={botaoPrimario}>
+                            Salvar aluno
+                        </button>
+                    </> : (
+                        <button onClick={() => atualizarAluno()} className={botaoSecundario}>
                             Atualizar aluno
                         </button>
                     )}

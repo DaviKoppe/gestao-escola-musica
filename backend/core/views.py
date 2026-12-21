@@ -11,7 +11,8 @@ from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import api_view, permission_classes
-from .access import Operador, Frequencia, Configuracao
+from . import academico
+from .access import Disponibilidade, Operador, Frequencia, Configuracao
 from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
 from rest_framework import serializers as drf_serializers
@@ -164,6 +165,7 @@ def _dashboard(request):
 
 @api_view(['GET', 'POST'])
 @permission_classes([Operador])
+@academico.escrita_academica
 def lista_dados(request):
 
     if request.method == 'GET':
@@ -192,6 +194,7 @@ def _alunos_professor(pid):
 @api_view(['GET', 'PATCH', 'DELETE'])
 @permission_classes([Operador])
 @transaction.atomic
+@academico.escrita_academica
 def editar_aluno(request, id):
     if request.professor_id:
         dados = _alunos_professor(request.professor_id).values('id', 'nome')
@@ -288,6 +291,7 @@ def lista_professores(request):
 
 @api_view(['GET', 'PATCH', 'DELETE'])
 @permission_classes([Operador])
+@academico.escrita_academica
 def editar_professor(request, id):
     if request.method == 'GET':
         dados = Professor.objects.all()
@@ -317,6 +321,7 @@ def editar_professor(request, id):
         return Response(serializer.errors, status=400)
 
     if request.method == 'DELETE':
+        academico.proteger_professor(professor, [])
         professor.ativo = False
         professor.save()
 
@@ -637,7 +642,41 @@ class PagamentoViewSet(viewsets.ModelViewSet):
         return Response(status=204)
 
 
-class HorarioProfessorViewSet(viewsets.ModelViewSet):
+class AgendaViewSet(viewsets.ModelViewSet):
+    @academico.agenda()
+    def create(self, *args, **kwargs):
+        return super().create(*args, **kwargs)
+
+    @academico.agenda()
+    def update(self, *args, **kwargs):
+        return super().update(*args, **kwargs)
+
+    @academico.agenda()
+    def destroy(self, *args, **kwargs):
+        return super().destroy(*args, **kwargs)
+
+
+class DisponibilidadeViewSet(AgendaViewSet):
+    permission_classes = [Disponibilidade]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if request.professor_id and request.method in ('POST', 'PUT', 'PATCH'):
+            if not isinstance(request.data, dict):
+                raise ValidationError('Informe os dados da disponibilidade.')
+            padrao = request.professor_id if request.method == 'PATCH' else None
+            if str(request.data.get('professor', padrao)) != str(request.professor_id):
+                self.permission_denied(request)
+
+    def perform_destroy(self, instance):
+        if isinstance(instance, HorarioProfessor):
+            academico.proteger_horario(instance, excluir=True)
+        else:
+            academico.proteger_excecao(instance)
+        super().perform_destroy(instance)
+
+
+class HorarioProfessorViewSet(DisponibilidadeViewSet):
     serializer_class = HorarioProfessorSerializer
 
     def get_queryset(self):
@@ -645,7 +684,11 @@ class HorarioProfessorViewSet(viewsets.ModelViewSet):
             'professor'
         ).all()
 
+        if self.request.professor_id:
+            queryset = queryset.filter(professor_id=self.request.professor_id)
         professor_id = self.request.query_params.get('professor')
+        if professor_id and not professor_id.isdecimal():
+            raise ValidationError('Professor inválido.')
         dia = self.request.query_params.get('dia_semana')
 
         if professor_id:
@@ -657,7 +700,7 @@ class HorarioProfessorViewSet(viewsets.ModelViewSet):
         return queryset
 
 
-class ExcecaoDisponibilidadeViewSet(viewsets.ModelViewSet):
+class ExcecaoDisponibilidadeViewSet(DisponibilidadeViewSet):
     serializer_class = ExcecaoDisponibilidadeSerializer
 
     def get_queryset(self):
@@ -665,7 +708,11 @@ class ExcecaoDisponibilidadeViewSet(viewsets.ModelViewSet):
             'professor'
         ).all()
 
+        if self.request.professor_id:
+            queryset = queryset.filter(professor_id=self.request.professor_id)
         professor_id = self.request.query_params.get('professor')
+        if professor_id and not professor_id.isdecimal():
+            raise ValidationError('Professor inválido.')
         data = self.request.query_params.get('data')
         tipo = self.request.query_params.get('tipo')
 
@@ -673,9 +720,7 @@ class ExcecaoDisponibilidadeViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(professor_id=professor_id)
 
         if data:
-            data_validada = parse_date(data)
-            if not data_validada:
-                return queryset.none()
+            data_validada = drf_serializers.DateField().run_validation(data)
             queryset = queryset.filter(data=data_validada)
 
         if tipo:
@@ -684,7 +729,7 @@ class ExcecaoDisponibilidadeViewSet(viewsets.ModelViewSet):
         return queryset
 
 
-class TurmaViewSet(viewsets.ModelViewSet):
+class TurmaViewSet(AgendaViewSet):
     permission_classes = [Operador]
     serializer_class = TurmaSerializer
     queryset = Turma.objects.select_related('curso', 'horario__professor').prefetch_related('alunos')
@@ -704,6 +749,7 @@ class TurmaViewSet(viewsets.ModelViewSet):
         return queryset.distinct()
 
     def perform_destroy(self, instance):
+        academico.verificar_impacto([], instance.recorrencias.filter(ativo=True))
         instance.ativo = False
         instance.save(update_fields=['ativo'])
 
@@ -723,6 +769,7 @@ class FrequenciaAulaViewSet(viewsets.ReadOnlyModelViewSet):
                 queryset = queryset.filter(**{campo: valor})
         return queryset
 
+    @academico.agenda()
     def partial_update(self, request, *args, **kwargs):
         frequencia = self.get_object()
         serializer = self.get_serializer(frequencia, data=request.data, partial=True)
@@ -737,7 +784,7 @@ class AulaPaginacao(PageNumberPagination):
     max_page_size = 100
 
 
-class AulaViewSet(viewsets.ModelViewSet):
+class AulaViewSet(AgendaViewSet):
     permission_classes = [Operador]
     serializer_class = AulaSerializer
     pagination_class = AulaPaginacao
@@ -826,8 +873,10 @@ class AulaViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
     def perform_destroy(self, instance):
-        instance.status = 'cancelada'
-        instance.save(update_fields=['status'])
+        if instance.status != 'cancelada':
+            serializer = self.get_serializer(instance, data={'status': 'cancelada'}, partial=True)
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
 
 @swagger_auto_schema(
     method='get',
@@ -864,7 +913,11 @@ class AulaViewSet(viewsets.ModelViewSet):
     ],
 )
 @api_view(['GET'])
+@permission_classes([Operador])
 def disponibilidade_professor(request):
+    if request.professor_id and (request.query_params.get('professor') != str(request.professor_id)
+                                 or request.query_params.get('aluno') or request.query_params.get('turma')):
+        return Response({'erro': 'Consulte apenas sua própria disponibilidade.'}, status=403)
     professor_id = request.query_params.get('professor')
     data_texto = request.query_params.get('data')
     tipo = request.query_params.get('tipo', 'regular')
@@ -886,7 +939,7 @@ def disponibilidade_professor(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    data_aula = parse_date(data_texto)
+    data_aula = drf_serializers.DateField().run_validation(data_texto)
     if not data_aula:
         return Response(
             {'erro': 'Data inválida. Use AAAA-MM-DD.'},
@@ -915,17 +968,22 @@ def disponibilidade_professor(request):
     else:
         aluno = None
 
-    turma = None
-    participantes = [aluno.pk] if aluno else []
-    if turma_id:
-        turma = get_object_or_404(Turma, pk=turma_id, ativo=True)
-        if turma.horario.professor_id != professor.pk:
-            return Response({'erro': 'Professor não corresponde à turma.'}, status=400)
-        participantes = list(turma.alunos.filter(ativo=True, curso=turma.curso).values_list('id', flat=True))
-        if len(participantes) < 2:
-            return Response([])
-
-    dias = ['seg', 'ter', 'qua', 'qui', 'sex', 'sab']
+    if turma_id and not turma_id.isdecimal():
+        raise ValidationError('Turma inválida.')
+    turma = get_object_or_404(Turma, pk=turma_id, ativo=True) if turma_id else None
+    if turma and turma.horario.professor_id != professor.pk:
+        raise ValidationError('Professor não corresponde à turma.')
+    curso = (aluno or turma).curso if aluno or turma else None
+    curso_id = request.query_params.get('curso')
+    if curso_id:
+        if not curso_id.isdecimal():
+            raise ValidationError('Curso inválido.')
+        curso = get_object_or_404(Curso, pk=curso_id)
+    try:
+        participantes = academico.validar_vinculo(professor, curso, aluno, turma) if curso else set()
+    except ValidationError:
+        return Response([])
+    dias = academico.DIAS
     dia_semana = dias[data_aula.weekday()] if data_aula.weekday() < 6 else None
 
     if dia_semana is None:
@@ -940,7 +998,7 @@ def disponibilidade_professor(request):
     )
 
     candidatos = {
-        horario.horario: horario.id
+        horario.horario: horario
         for horario in horarios
     }
 
@@ -965,60 +1023,16 @@ def disponibilidade_professor(request):
             candidatos.setdefault(candidato_dt.time(), None)
             candidato_dt += passo
 
-    bloqueios = ExcecaoDisponibilidade.objects.filter(
-        professor=professor,
-        data=data_aula,
-        tipo='bloqueio',
-    )
-
     resultado = []
-
-    for hora_inicio, horario_id in sorted(candidatos.items()):
+    for hora_inicio, horario in sorted(candidatos.items()):
+        horario_id = horario.pk if horario else None
         if turma and horario_id != turma.horario_id:
             continue
-        inicio_dt = datetime.combine(
-            data_aula, hora_inicio
-        )
-        fim_dt = inicio_dt + duracao
-
-        if fim_dt.date() != data_aula:
+        try:
+            hora_fim = academico.validar_intervalo(professor, data_aula, hora_inicio, tipo,
+                                                   horario, participantes)
+        except ValidationError:
             continue
-
-        hora_fim = fim_dt.time()
-
-        bloqueado = bloqueios.filter(
-            hora_inicio__lt=hora_fim,
-            hora_fim__gt=hora_inicio,
-        ).exists()
-
-        if bloqueado:
-            continue
-
-        conflitos = Aula.objects.filter(
-            data=data_aula,
-            status='agendada',
-            hora_inicio__lt=hora_fim,
-            hora_fim__gt=hora_inicio,
-        )
-
-        conflito_professor = conflitos.filter(
-            professor=professor
-        ).exists()
-
-        conflito_aluno = (
-            conflitos.filter(Q(aluno_id__in=participantes) | Q(frequencias__aluno_id__in=participantes)).exists()
-            if participantes else False
-        )
-
-        if conflito_professor or conflito_aluno:
-            continue
-
-        if horario_id is None and not extras.filter(
-                hora_inicio__lte=hora_inicio,
-                hora_fim__gte=hora_fim,
-        ).exists():
-            continue
-
         resultado.append({
             'data': data_aula.isoformat(),
             'hora_inicio': hora_inicio.strftime('%H:%M'),
@@ -1031,8 +1045,13 @@ def disponibilidade_professor(request):
     return Response(resultado)
 
 
-class RecorrenciaAulaViewSet(viewsets.ModelViewSet):
+class RecorrenciaAulaViewSet(AgendaViewSet):
     serializer_class = RecorrenciaAulaSerializer
+
+    def perform_destroy(self, instance):
+        if instance.aulas.exists():
+            raise ValidationError('A recorrência tem histórico. Encerre-a desativando o cadastro.')
+        super().perform_destroy(instance)
 
     def get_queryset(self):
         queryset = RecorrenciaAula.objects.select_related(
@@ -1054,6 +1073,11 @@ class RecorrenciaAulaViewSet(viewsets.ModelViewSet):
         return queryset
 
 
+@api_view(['GET'])
+def previa_recorrencias_api(request):
+    return Response(gerar_aulas_recorrentes(request.query_params.get('mes'), previa=True))
+
+
 @api_view(['POST'])
 def gerar_aulas_recorrentes_api(request):
     mes = request.data.get('mes')
@@ -1063,4 +1087,6 @@ def gerar_aulas_recorrentes_api(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
     resultado = gerar_aulas_recorrentes(mes)
+    if resultado['conflitos']:
+        return Response(resultado, status=400)
     return Response(resultado, status=status.HTTP_201_CREATED)

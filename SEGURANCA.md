@@ -31,13 +31,14 @@ Para o React, em outro terminal a partir da raiz, use `Set-Location frontend`, `
 | Configuração financeira geral | Leitura e alteração | Leitura | Negado |
 | Alunos, professores, cursos e turmas | Gestão existente | Gestão existente | Consulta vinculada |
 | Aulas | Gestão | Gestão | Consulta própria |
-| Horários, exceções, disponibilidade e recorrências | Gestão | Gestão | Negado |
+| Horários, exceções e disponibilidade | Gestão | Gestão | Gestão própria |
+| Recorrências | Gestão | Gestão | Negado |
 | Frequências | Consulta e alteração | Consulta e alteração | Consulta e alteração próprias |
 | Contas e redefinição administrativa | Gestão | Negado | Negado |
 | Alteração de senha própria | Sim | Sim | Sim |
 | Django Admin | Negado | Negado | Negado |
 
-Uma conta de professor precisa de um vínculo único com um professor ativo. A lista de alunos inclui participantes das turmas e aulas desse professor, inclusive registros de frequência anteriores. Apenas identificador e nome do aluno são retornados no cadastro. A agenda omite observações livres. A tela do professor altera as frequências já existentes em aulas coletivas. Aulas individuais mantêm o contrato atual de consulta.
+Uma conta de professor precisa de um vínculo único com um professor ativo. A lista de alunos inclui participantes das turmas e aulas desse professor, inclusive registros de frequência anteriores. Apenas identificador e nome do aluno são retornados no cadastro. A agenda omite observações livres. O professor registra a frequência das próprias aulas individuais e coletivas e gerencia os próprios horários em `/disponibilidade`. A criação, a remarcação e o cancelamento das aulas continuam restritos à gestão.
 
 A inativação da conta ou do professor impede o acesso nas próximas requisições. O backend consulta o perfil e o vínculo a cada requisição. O React revalida a sessão ao abrir ou recuperar o foco. A alteração da senha própria preserva a sessão atual e invalida as demais. A redefinição administrativa invalida as sessões anteriores. O histórico de mudanças financeiras pertence à Família 02. O operador autenticado está em `request.user`.
 

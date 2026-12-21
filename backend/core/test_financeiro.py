@@ -42,6 +42,17 @@ def aluno(curso, nome='Aluno', **dados):
     )
 
 
+def experimental_realizada(exp):
+    from .models import Aula
+    professor = Professor.objects.create(nome='Docente experimental')
+    professor.cursos.add(exp.curso)
+    horario = HorarioProfessor.objects.create(professor=professor, dia_semana='seg', horario='09:00')
+    horario.refresh_from_db()
+    Aula.objects.create(aluno=exp, curso=exp.curso, professor=professor, horario=horario,
+                        data=date(2026, 11, 2), hora_inicio=horario.horario,
+                        tipo='experimental', status='realizada')
+
+
 def registrar(client, mensalidade, chave, valor='100.00'):
     return client.post(PAGAMENTOS, {
         'mensalidade': mensalidade, 'forma_pagamento': 'pix', 'valor_pago': valor,
@@ -309,6 +320,7 @@ class IntegridadeTests(APITestCase):
 
     def test_efetivacao_valida_repetida_e_cobranca_preexistente(self):
         exp = aluno(self.curso, experimental=True, valor_mensalidade='135.00')
+        experimental_realizada(exp)
         url = f'/api/alunos/{exp.pk}/efetivar/'
         self.assertEqual(self.client.get(url).status_code, 405)
         self.assertTrue(self.client.post(url).data['efetivado'])
@@ -317,6 +329,7 @@ class IntegridadeTests(APITestCase):
         self.assertEqual(mensalidade.mes_referencia, self.hoje.isoformat()[:7])
         self.assertEqual(mensalidade.valor, 135)
         outro = aluno(self.curso, experimental=True)
+        experimental_realizada(outro)
         antiga = Mensalidade.objects.create(aluno=outro, valor='88', mes_referencia=self.hoje.isoformat()[:7],
                                              data_vencimento=self.hoje)
         efetivar_aluno(outro.pk)
@@ -341,6 +354,7 @@ class IntegridadeTests(APITestCase):
 
     def test_efetivacao_coletiva_valida_vinculo_e_preco(self):
         exp = aluno(self.curso, experimental=True)
+        experimental_realizada(exp)
         turma = self.turma(exp)
         url = f'/api/alunos/{exp.pk}/efetivar/'
         self.assertEqual(self.client.post(url).status_code, 400)
@@ -360,6 +374,7 @@ class IntegridadeTests(APITestCase):
 
     def test_efetivacao_exige_vinculo_profissional_da_turma(self):
         exp = aluno(self.curso, experimental=True, valor_mensalidade='90.00')
+        experimental_realizada(exp)
         turma = self.turma(exp)
         turma.horario.professor.cursos.clear()
         with self.assertRaises(ValidationError):
@@ -370,6 +385,7 @@ class IntegridadeTests(APITestCase):
 
     def test_rollback_efetivacao(self):
         exp = aluno(self.curso, experimental=True)
+        experimental_realizada(exp)
         with patch('django.db.models.query.QuerySet.update', side_effect=RuntimeError('erro')):
             with self.assertRaises(RuntimeError):
                 efetivar_aluno(exp.pk)
@@ -498,6 +514,7 @@ class IntegridadeTests(APITestCase):
     def test_admin_efetivar_e_preservar_preco_original(self):
         self.tecnico()
         exp = aluno(self.curso, experimental=True)
+        experimental_realizada(exp)
         r = self.client.post('/admin/core/aluno/', {
             'action': 'efetivar_selecionados', '_selected_action': [exp.pk],
         })
@@ -618,6 +635,7 @@ class ConcorrenciaPostgresTests(TransactionTestCase):
 
     def test_efetivacao_simultanea(self):
         exp = aluno(self.curso, experimental=True)
+        experimental_realizada(exp)
         def efetivar(c):
             return c.post(f'/api/alunos/{exp.pk}/efetivar/')
         a, b = self.disputa([efetivar, efetivar], [('core_aluno', 'FOR UPDATE')]*2)

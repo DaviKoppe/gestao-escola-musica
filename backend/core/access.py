@@ -73,6 +73,10 @@ class Configuracao(Gestao):
         )
 
 
+class Disponibilidade(Operador):
+    metodos_professor = (*SAFE_METHODS, 'POST', 'PUT', 'PATCH', 'DELETE')
+
+
 class Frequencia(Operador):
     metodos_professor = (*SAFE_METHODS, 'PATCH')
 

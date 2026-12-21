@@ -7,7 +7,7 @@ from core.views import (
     registrar_pagamento_api, lista_mensalidades, editar_aluno, lista_cursos,
     lista_dados, lista_professores, editar_professor, dashboard_api, AulaViewSet,
     HorarioProfessorViewSet, ExcecaoDisponibilidadeViewSet, disponibilidade_professor,
-    RecorrenciaAulaViewSet, gerar_aulas_recorrentes_api, TurmaViewSet, FrequenciaAulaViewSet,
+    RecorrenciaAulaViewSet, gerar_aulas_recorrentes_api, previa_recorrencias_api, TurmaViewSet, FrequenciaAulaViewSet,
     configuracao_financeira_api, gerar_mensalidades_api, detalhe_mensalidade_api,
     remover_juros_api, multas_mensalidade_api, detalhe_multa_api, PagamentoViewSet,
 )
@@ -76,6 +76,7 @@ urlpatterns = [
     path("api/professores/", lista_professores, name="lista_professores"),
     path("api/professores/<int:id>/", editar_professor, name="editar_professor"),
     path("api/dashboard/", dashboard_api, name="dashboard_api"),
+    path("api/aulas/previa-recorrencias/", previa_recorrencias_api, name="previa-recorrencias"),
     path(
         "api/aulas/gerar-recorrencias/",
         gerar_aulas_recorrentes_api,

@@ -55,7 +55,7 @@ class AcessoTests(APITestCase):
         turma.alunos.add(aluno)
         aula = Aula.objects.create(turma=turma, horario=horario, professor=professor,
                                    curso=curso, data=date(2026, 11, 2), hora_inicio=time(9))
-        FrequenciaAula.objects.create(aula=aula, aluno=aluno)
+        FrequenciaAula.objects.get(aula=aula, aluno=aluno)
         return aula
 
     def login(self, user, senha=None):

@@ -36,10 +36,10 @@ export default function Agenda() {
                 <strong>{aula.data?.split("-").reverse().join("/") || "Sem data"} · {aula.hora_inicio?.slice(0, 5)} – {aula.hora_fim?.slice(0, 5)}</strong>
                 <span>{aula.status}{aula.cortesia && " · cortesia"}</span>
             </div>
-            <p>{aula.curso_nome} · {aula.turma_nome || aula.aluno_nome}</p>
+            <p>{aula.turma ? "Coletiva" : "Individual"} · {aula.tipo === "experimental" && "Experimental · "}{aula.curso_nome} · {aula.turma_nome || aula.aluno_nome}</p>
             {aula.frequencias.map(f => <label key={f.id} className="grid items-center gap-2 sm:grid-cols-2">
                 {f.aluno_nome}
-                <select disabled={salvando || aula.status === "cancelada"} value={f.status}
+                <select disabled={salvando || ["cancelada", "falta"].includes(aula.status)} value={f.status}
                     onChange={e => registrar(f.id, e.target.value)}>
                     <option value="pendente">Pendente</option>
                     <option value="presente">Presente</option>

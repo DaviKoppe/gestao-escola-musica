@@ -10,6 +10,7 @@ import Dashboard from "./pages/Dashboard"
 import Aulas from "./pages/Aulas"
 import Acesso from "./pages/Acesso"
 import Contas from "./pages/Contas"
+import Disponibilidade from "./pages/Disponibilidade"
 import Agenda from "./pages/Agenda"
 
 function Rotas() {
@@ -24,6 +25,7 @@ function Rotas() {
         <Route element={<Layout key={usuario.id + usuario.perfil + usuario.professor} />}>
             <Route path="/senha" element={<Acesso />} />
             {pode("contas") && <Route path="/contas" element={<Contas />} />}
+            {(pode("academico") || pode("agenda_propria")) && <Route path="/disponibilidade" element={<Disponibilidade />} />}
             {pode("agenda_propria") && <Route path="/agenda" element={<Agenda />} />}
             {pode("dashboard") && <Route path="/dashboard" element={<Dashboard />} />}
             {pode("financeiro") && <Route path="/mensalidades" element={<Mensalidades />} />}

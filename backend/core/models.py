@@ -226,6 +226,11 @@ class Aula(models.Model):
         blank=True,
         related_name='aulas'
     )
+    # Nula apenas para aulas avulsas ou séries antigas sem origem verificável.
+    data_original = models.DateField(null=True, editable=False)
+    status_anterior = models.CharField(max_length=15, blank=True, editable=False)
+    cancelada_em = models.DateTimeField(null=True, editable=False)
+    cancelada_por = models.CharField(max_length=200, blank=True, editable=False)
     cortesia = models.BooleanField(default=False)
     data = models.DateField(null=True, blank=True)
     hora_inicio = models.TimeField(null=True, blank=True)
@@ -256,9 +261,9 @@ class Aula(models.Model):
         ordering = ['data', 'hora_inicio']
         constraints = [
             models.UniqueConstraint(
-                fields=['recorrencia', 'data'],
+                fields=['recorrencia', 'data_original'],
                 condition=models.Q(recorrencia__isnull=False),
-                name='aula_recorrencia_data_unica'
+                name='aula_recorrencia_origem_unica'
             ),
             models.CheckConstraint(condition=(models.Q(aluno__isnull=False, turma__isnull=True) | models.Q(aluno__isnull=True, turma__isnull=False)), name='aula_aluno_ou_turma')
         ]
@@ -294,7 +299,38 @@ class Aula(models.Model):
             }
             self.dia_semana = dias.get(self.data.weekday())
 
-        super().save(*args, **kwargs)
+        from .academico import agenda, participantes, validar_intervalo
+        with agenda():
+            nova = self._state.adding
+            campos = ('data', 'hora_inicio', 'horario_id')
+            if nova and self.recorrencia_id:
+                self.data_original = self.data
+            if not nova:
+                anterior = Aula.objects.get(pk=self.pk)
+                imutaveis = ('data_original', 'recorrencia_id', 'cortesia', 'aluno_id', 'turma_id',
+                             'professor_id', 'tipo', 'curso_id')
+                if any(getattr(self, c) != getattr(anterior, c) for c in imutaveis):
+                    raise ValidationError('A origem da ocorrência é imutável.')
+                if anterior.status != self.status:
+                    if self.status == 'cancelada':
+                        if not self.cancelada_por or not self.cancelada_em or self.status_anterior != anterior.status:
+                            raise ValidationError('Use o cancelamento com registro do responsável.')
+                    elif anterior.status != 'agendada' or self.status not in ('realizada', 'falta'):
+                        raise ValidationError('Transição inválida de status da aula.')
+            if nova or any(getattr(self, c) != getattr(anterior, c) for c in campos):
+                if not nova and (anterior.status != 'agendada' or self.status != 'agendada'):
+                    raise ValidationError('Somente aulas agendadas podem ser remarcadas.')
+                ids = (participantes(self.aluno, self.turma) if nova else
+                       set(self.frequencias.values_list('aluno_id', flat=True)))
+                if self.data and self.hora_inicio:
+                    validar_intervalo(self.professor, self.data, self.hora_inicio, self.tipo,
+                                      self.horario, ids, self.pk)
+            super().save(*args, **kwargs)
+            if nova:
+                FrequenciaAula.objects.bulk_create([
+                    FrequenciaAula(aula=self, aluno_id=pk) for pk in sorted(ids)
+                ])
+
 
 class FrequenciaAula(models.Model):
     STATUS_CHOICES = [

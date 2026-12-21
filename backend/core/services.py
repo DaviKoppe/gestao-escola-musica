@@ -6,7 +6,8 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.utils import timezone
 
-from .models import Aluno, ConfiguracaoFinanceira, Mensalidade
+from . import academico
+from .models import Aluno, Aula, ConfiguracaoFinanceira, Mensalidade, RecorrenciaAula
 
 
 class GeracaoBloqueada(ValidationError):
@@ -71,6 +72,11 @@ def efetivar_aluno(aluno_id):
         raise ValidationError('Um aluno inativo não pode ser efetivado.')
     if not aluno.experimental:
         return aluno, False
+    realizadas = Aula.objects.filter(tipo='experimental', status='realizada', curso=aluno.curso).filter(
+        models.Q(aluno=aluno) | models.Q(pk__in=aluno.frequencias.values('aula_id'))
+    )
+    if not realizadas.select_for_update().exists():
+        raise ValidationError('É necessária uma aula experimental realizada no curso do aluno.')
     for turma in aluno.turmas.filter(ativo=True).select_related('horario__professor'):
         professor = turma.horario.professor
         if not turma.horario.ativo or not professor.ativo or not professor.cursos.filter(pk=turma.curso_id).exists():
@@ -135,22 +141,19 @@ def gerar_mensalidades(mes_referencia=None, *, selecionados=None):
     return {**resultado, 'mensalidades_criadas': len(criadas), 'mensalidades_ids': criadas}
 
 
-def gerar_aulas_recorrentes(mes_referencia):
+@academico.agenda()
+def gerar_aulas_recorrentes(mes_referencia, *, previa=False):
     """Gera as ocorrências semanais de um mês, sem duplicar aulas."""
-    import calendar
-    from datetime import datetime
-    from django.db import transaction
     from rest_framework.exceptions import ValidationError
-    from .models import Aula, RecorrenciaAula
     from .serializers import AulaSerializer
 
     try:
         if not isinstance(mes_referencia, str):
             raise ValueError
         ano, mes = map(int, mes_referencia.split('-'))
-        if len(mes_referencia) != 7 or not 1 <= mes <= 12:
+        if mes_referencia != f'{ano:04d}-{mes:02d}' or not 1 <= mes <= 12:
             raise ValueError
-        ultimo_dia = calendar.monthrange(ano, mes)[1]
+        ultimo_dia = monthrange(ano, mes)[1]
         primeiro_dia = date(ano, mes, 1)
         ultimo_dia_mes = date(ano, mes, ultimo_dia)
     except (ValueError, TypeError, AttributeError):
@@ -159,72 +162,50 @@ def gerar_aulas_recorrentes(mes_referencia):
     criadas = []
     existentes = 0
 
-    with transaction.atomic():
-        recorrencias = RecorrenciaAula.objects.filter(
-            ativo=True,
-            data_inicio__lte=ultimo_dia_mes,
-        ).filter(
-            models.Q(data_fim__isnull=True) | models.Q(data_fim__gte=primeiro_dia)
-        ).select_related('aluno', 'aluno__curso', 'turma', 'turma__curso', 'horario', 'horario__professor')
-
-        for recorrencia in recorrencias:
-            if not recorrencia.horario.ativo or not recorrencia.horario.professor.ativo:
+    plano, conflitos, propostas = [], [], {}
+    recorrencias = RecorrenciaAula.objects.filter(
+        ativo=True, data_inicio__lte=ultimo_dia_mes,
+    ).filter(
+        models.Q(data_fim__isnull=True) | models.Q(data_fim__gte=primeiro_dia)
+    ).select_related('aluno', 'turma', 'horario__professor').order_by('pk')
+    for serie in recorrencias:
+        horario = serie.horario
+        origens = set(serie.aulas.values_list('data_original', flat=True))
+        if None in origens:
+            conflitos.append({'recorrencia': serie.pk, 'erro': 'Revise a origem das aulas históricas desta série.'})
+            continue
+        if horario.dia_semana not in academico.DIAS:
+            conflitos.append({'recorrencia': serie.pk, 'erro': 'Dia não permitido.'})
+            continue
+        alunos = academico.participantes(serie.aluno, serie.turma)
+        datas = [date(ano, mes, n) for n in range(1, ultimo_dia + 1)]
+        ocorrencias = [d for d in datas if d.weekday() == academico.DIAS.index(horario.dia_semana)
+                       and serie.data_inicio <= d <= (serie.data_fim or ultimo_dia_mes)]
+        for indice, dia in enumerate(ocorrencias):
+            if dia in origens:
+                existentes += 1
                 continue
-            if recorrencia.aluno_id and not recorrencia.aluno.ativo:
-                continue
-            if recorrencia.turma_id and not recorrencia.turma.ativo:
-                continue
-
-            dia_semana = recorrencia.horario.get_dia_semana_display()
-            dias = {'Segunda': 0, 'Terça': 1, 'Quarta': 2,
-                    'Quinta': 3, 'Sexta': 4, 'Sábado': 5}
-            weekday = dias.get(dia_semana)
-            if weekday is None:
-                continue
-
-            ocorrencias = []
-            for numero in range(1, ultimo_dia + 1):
-                data_aula = date(ano, mes, numero)
-                if (
-                    data_aula.weekday() == weekday
-                    and data_aula >= recorrencia.data_inicio
-                    and (recorrencia.data_fim is None or data_aula <= recorrencia.data_fim)
+            referencia = {'recorrencia': serie.pk, 'data': dia.isoformat()}
+            for outra, participantes in propostas.setdefault(dia, []):
+                if academico.simultaneos(horario.horario, outra.horario.horario) and (
+                    horario.professor_id == outra.horario.professor_id or alunos & participantes
                 ):
-                    ocorrencias.append(data_aula)
-
-            for indice, data_aula in enumerate(ocorrencias):
-                if Aula.objects.filter(recorrencia=recorrencia, data=data_aula).exists():
-                    existentes += 1
-                    continue
-
-                payload = {
-                    'aluno': recorrencia.aluno_id,
-                    'turma': recorrencia.turma_id,
-                    'professor': recorrencia.horario.professor_id,
-                    'curso': (recorrencia.aluno or recorrencia.turma).curso_id,
-                    'horario': recorrencia.horario_id,
-                    'data': data_aula.isoformat(),
-                    'hora_inicio': recorrencia.horario.horario.isoformat(),
-                    'tipo': 'regular',
-                    'status': 'agendada',
-                    'observacoes': '',
-                }
-                serializer = AulaSerializer(data=payload)
-                if not serializer.is_valid():
-                    raise ValidationError({
-                        'recorrencia': recorrencia.pk,
-                        'data': data_aula.isoformat(),
-                        'erro': serializer.errors,
-                    })
-                aula = serializer.save(
-                    recorrencia=recorrencia,
-                    cortesia=(indice == 4),
-                )
-                criadas.append(aula.pk)
-
+                    conflitos.append({**referencia, 'erro': f'Conflito com recorrência {outra.pk}.'})
+            propostas[dia].append((serie, alunos))
+            serializer = AulaSerializer(data={
+                'aluno': serie.aluno_id, 'turma': serie.turma_id, 'professor': horario.professor_id,
+                'curso': (serie.aluno or serie.turma).curso_id, 'horario': horario.pk,
+                'data': dia.isoformat(), 'hora_inicio': horario.horario.isoformat(),
+            })
+            if not serializer.is_valid():
+                conflitos.append({**referencia, 'erro': serializer.errors})
+            else:
+                plano.append((serializer, serie, indice == 4))
+    if not previa and not conflitos:
+        for serializer, serie, cortesia in plano:
+            criadas.append(serializer.save(recorrencia=serie, cortesia=cortesia).pk)
     return {
-        'mes': mes_referencia,
-        'aulas_criadas': len(criadas),
-        'aulas_ja_existentes': existentes,
-        'aulas_ids': criadas,
+        'mes': mes_referencia, 'conflitos': conflitos, 'pode_gerar': not conflitos,
+        'aulas_previstas': len(plano), 'aulas_criadas': len(criadas),
+        'aulas_ja_existentes': existentes, 'aulas_ids': criadas,
     }

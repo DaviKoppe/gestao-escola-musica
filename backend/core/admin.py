@@ -31,7 +31,7 @@ class AlunoAdmin(EdicaoComBloqueio):
     actions = ['gerar_mensalidades_action', 'efetivar_selecionados']
 
     def get_readonly_fields(self, request, obj=None):
-        return ('experimental',) if obj else ()
+        return ('experimental', 'curso') if obj else ()
 
     @admin.action(description='Efetivar os alunos experimentais selecionados')
     def efetivar_selecionados(self, request, queryset):
@@ -56,13 +56,25 @@ class AlunoAdmin(EdicaoComBloqueio):
     
     gerar_mensalidades_action.short_description = "Gerar mensalidades do mês atual somente para os selecionados"
 
+class ConsultaAcademica(admin.ModelAdmin):
+    # A escrita passa pela API, com validação de vínculos e bloqueio da agenda.
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(Professor)
-class ProfessorAdmin(admin.ModelAdmin):
+class ProfessorAdmin(ConsultaAcademica):
     list_display = ('nome',)
     search_fields = ('nome',)
 
 @admin.register(Aula)
-class AulaAdmin(admin.ModelAdmin):
+class AulaAdmin(ConsultaAcademica):
     list_display = ('aluno', 'turma', 'professor', 'dia_semana', 'horario', 'curso')
     list_filter = ('professor', 'dia_semana')
 
@@ -202,27 +214,21 @@ class CursoAdmin(admin.ModelAdmin):
 
 
 @admin.register(RecorrenciaAula)
-class RecorrenciaAulaAdmin(admin.ModelAdmin):
+class RecorrenciaAulaAdmin(ConsultaAcademica):
     list_display = ('aluno', 'turma', 'horario', 'data_inicio', 'data_fim', 'ativo')
     list_filter = ('ativo', 'horario__professor')
     search_fields = ('aluno__nome', 'horario__professor__nome')
 
 
 @admin.register(Turma)
-class TurmaAdmin(admin.ModelAdmin):
+class TurmaAdmin(ConsultaAcademica):
     list_display = ('nome', 'curso', 'horario', 'ativo')
     filter_horizontal = ('alunos',)
     list_filter = ('ativo', 'curso')
 
 
 @admin.register(FrequenciaAula)
-class FrequenciaAulaAdmin(admin.ModelAdmin):
+class FrequenciaAulaAdmin(ConsultaAcademica):
     list_display = ('aula', 'aluno', 'status')
     list_filter = ('status',)
     readonly_fields = ('aula', 'aluno')
-
-    def has_add_permission(self, request):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False

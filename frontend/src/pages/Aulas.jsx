@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
+import { Link } from "react-router-dom"
 import api from "../services/api"
 
 const hojeLocal = () => {
@@ -82,66 +83,41 @@ function Aulas() {
         return possuiCurso && professor.ativo !== false
     })
 
-    const carregarDados = useCallback(async () => {
-        setCarregando(true)
-        setErro("")
-
-        try {
-            const [resAlunos, resProfessores, resCursos, resAulas] =
-                await Promise.all([
-                    api.get("/api/alunos/"),
-                    api.get("/api/professores/"),
-                    api.get("/api/cursos/"),
-                    api.get("/aulas/"),
-                ])
-
-            const listaAlunos = Array.isArray(resAlunos.data)
-                ? resAlunos.data
-                : resAlunos.data.results || []
-
-            const listaProfessores = Array.isArray(resProfessores.data)
-                ? resProfessores.data
-                : resProfessores.data.results || []
-
-            const listaCursos = Array.isArray(resCursos.data)
-                ? resCursos.data
-                : resCursos.data.results || []
-
-            const listaAulas = Array.isArray(resAulas.data)
-                ? resAulas.data
-                : resAulas.data.results || []
-
-            setAlunos(listaAlunos)
-            setProfessores(listaProfessores)
-            setCursos(listaCursos)
-            setAulas(listaAulas)
-        } catch (e) {
-            setErro(formatarErro(e))
-        } finally {
-            setCarregando(false)
-        }
+    const carregarDados = useCallback((signal) => {
+        const lista = resposta => resposta.data.results ?? resposta.data
+        return Promise.all([
+            api.get("/api/alunos/", { signal }),
+            api.get("/api/professores/", { signal }),
+            api.get("/api/cursos/", { signal }),
+            api.get("/aulas/", { signal }),
+        ]).then(([resAlunos, resProfessores, resCursos, resAulas]) => {
+            if (signal?.aborted) return
+            setErro("")
+            setAlunos(lista(resAlunos))
+            setProfessores(lista(resProfessores))
+            setCursos(lista(resCursos))
+            setAulas(lista(resAulas))
+        }).catch(e => {
+            if (!signal?.aborted) setErro(formatarErro(e))
+        }).finally(() => {
+            if (!signal?.aborted) setCarregando(false)
+        })
     }, [])
 
     useEffect(() => {
-        carregarDados()
+        const controller = new AbortController()
+        carregarDados(controller.signal)
+        return () => controller.abort()
     }, [carregarDados])
 
-    useEffect(() => {
-        setProfessorId("")
+    function limparHorario() {
         setHorarios([])
         setHorarioSelecionado("")
-    }, [alunoId])
+        setBuscandoHorarios(false)
+    }
 
     useEffect(() => {
-        setHorarios([])
-        setHorarioSelecionado("")
-    }, [professorId, data, tipo])
-
-    useEffect(() => {
-        if (!alunoId || !professorId || !data || !tipo) {
-            setHorarios([])
-            return
-        }
+        if (!alunoId || !professorId || !data || !tipo) return
 
         let ativo = true
 
@@ -215,8 +191,34 @@ function Aulas() {
             })
 
             setSucesso("Aula agendada com sucesso!")
-            setHorarioSelecionado("")
+            limparHorario()
+            setAlunoId("")
+            setProfessorId("")
             setObservacoes("")
+            await carregarDados()
+        } catch (e) {
+            setErro(formatarErro(e))
+        } finally {
+            setSalvando(false)
+        }
+    }
+
+    async function registrar(aula, aluno) {
+        const aviso = aluno
+            ? "Confirmar a efetivação de " + aluno.nome + " e a primeira mensalidade?"
+            : "Confirmar a realização desta aula?"
+        if (!window.confirm(aviso)) return
+        setSalvando(true)
+        setSucesso("")
+        setErro("")
+        try {
+            if (aluno) {
+                const { data } = await api.post("/api/alunos/" + aluno.id + "/efetivar/")
+                setSucesso(data.efetivado ? "Aluno efetivado. Confira a mensalidade em Mensalidades." : "Aluno já efetivado.")
+            } else {
+                await api.patch("/aulas/" + aula.id + "/", { status: "realizada" })
+                setSucesso("Aula realizada. A situação cadastral foi mantida.")
+            }
             await carregarDados()
         } catch (e) {
             setErro(formatarErro(e))
@@ -227,7 +229,8 @@ function Aulas() {
 
     const cancelarAula = async (aula) => {
         const confirmar = window.confirm(
-            `Deseja cancelar a aula de ${aula.aluno_nome} em ${formatarData(aula.data)} às ${formatarHora(aula.hora_inicio)}?`
+            (aula.status === "realizada" ? "Esta aula já foi realizada. O histórico será preservado. " : "") +
+            `Deseja cancelar a aula de ${aula.aluno_nome || aula.turma_nome} em ${formatarData(aula.data)} às ${formatarHora(aula.hora_inicio)}?`
         )
 
         if (!confirmar) return
@@ -236,7 +239,7 @@ function Aulas() {
         setSucesso("")
 
         try {
-            await api.delete(`/aulas/${aula.id}/`)
+            await api.delete(`/aulas/${aula.id}/`, { data: { confirmar_cancelamento: aula.status === "realizada" } })
             setSucesso("Aula cancelada com sucesso.")
             await carregarDados()
         } catch (e) {
@@ -260,8 +263,11 @@ function Aulas() {
                         </p>
                     </div>
 
+                    <Link className="text-purple-300 underline" to={"/disponibilidade?professor=" + professorId}>
+                        Gerenciar disponibilidade
+                    </Link>
                     <button
-                        onClick={carregarDados}
+                        onClick={() => { setCarregando(true); carregarDados() }}
                         disabled={carregando}
                         className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium transition hover:bg-slate-800 disabled:opacity-50"
                     >
@@ -306,7 +312,7 @@ function Aulas() {
                                 <select
                                     required
                                     value={alunoId}
-                                    onChange={(e) => setAlunoId(e.target.value)}
+                                    onChange={(e) => { limparHorario(); setProfessorId(""); setAlunoId(e.target.value) }}
                                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm outline-none focus:border-purple-500"
                                 >
                                     <option value="">Selecione um aluno</option>
@@ -314,7 +320,7 @@ function Aulas() {
                                         .filter((aluno) => aluno.ativo !== false)
                                         .map((aluno) => (
                                             <option key={aluno.id} value={aluno.id}>
-                                                {aluno.nome}
+                                                {aluno.nome} · {aluno.experimental ? "Experimental" : "Regular"}
                                             </option>
                                         ))}
                                 </select>
@@ -338,7 +344,7 @@ function Aulas() {
                                 <select
                                     required
                                     value={professorId}
-                                    onChange={(e) => setProfessorId(e.target.value)}
+                                    onChange={(e) => { limparHorario(); setProfessorId(e.target.value) }}
                                     disabled={!alunoId}
                                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm outline-none focus:border-purple-500 disabled:opacity-50"
                                 >
@@ -365,7 +371,7 @@ function Aulas() {
                                     type="date"
                                     min={hojeLocal()}
                                     value={data}
-                                    onChange={(e) => setData(e.target.value)}
+                                    onChange={(e) => { limparHorario(); setData(e.target.value) }}
                                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm outline-none focus:border-purple-500"
                                 />
                             </div>
@@ -376,7 +382,7 @@ function Aulas() {
                                 </label>
                                 <select
                                     value={tipo}
-                                    onChange={(e) => setTipo(e.target.value)}
+                                    onChange={(e) => { limparHorario(); setTipo(e.target.value) }}
                                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm outline-none focus:border-purple-500"
                                 >
                                     <option value="regular">Regular · 60 minutos</option>
@@ -449,7 +455,10 @@ function Aulas() {
                                 </p>
                             </div>
                             <span className="rounded-full bg-purple-500/10 px-3 py-1 text-sm font-medium text-purple-300">
-                                {aulas.length} {aulas.length === 1 ? "aula" : "aulas"}
+                                Agendadas {aulas.filter(a => a.status === "agendada").length}
+                                {" · "}Realizadas {aulas.filter(a => a.status === "realizada").length}
+                                {" · "}Faltas {aulas.filter(a => a.status === "falta").length}
+                                {" · "}Canceladas {aulas.filter(a => a.status === "cancelada").length}
                             </span>
                         </div>
                     </div>
@@ -487,7 +496,8 @@ function Aulas() {
                                         <tr key={aula.id} className="transition hover:bg-slate-800/40">
                                             <td className="px-5 py-4">
                                                 <p className="font-medium text-white">
-                                                    {aula.aluno_nome}
+                                                    {aula.aluno_nome || aula.turma_nome}
+                                                    {aula.aluno && <small className="block">Cadastro {aula.aluno_experimental ? "experimental" : "regular"}</small>}
                                                 </p>
                                                 <p className="mt-1 text-xs text-slate-400">
                                                     {aula.curso_nome}
@@ -521,7 +531,14 @@ function Aulas() {
                                                     </span>
                                             </td>
                                             <td className="px-5 py-4">
-                                                {aula.status === "agendada" && (
+                                                {aula.status === "agendada" && <button disabled={salvando}
+                                                    className="block text-green-300" onClick={() => registrar(aula)}>Marcar realizada</button>}
+                                                {aula.tipo === "experimental" && aula.status === "realizada" &&
+                                                    alunos.filter(a => a.ativo && a.experimental && a.curso === aula.curso &&
+                                                        (a.id === aula.aluno || aula.frequencias.some(f => f.aluno === a.id))
+                                                    ).map(a => <button className="block text-green-300" key={a.id} disabled={salvando}
+                                                        onClick={() => registrar(aula, a)}>Efetivar {a.nome}</button>)}
+                                                {aula.status !== "cancelada" && (
                                                     <button
                                                         onClick={() => cancelarAula(aula)}
                                                         className="font-medium text-red-300 transition hover:text-red-200"
