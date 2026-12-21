@@ -1,5 +1,7 @@
 from datetime import date, time, timedelta
 
+from uuid import uuid4
+from django.utils import timezone
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -448,7 +450,7 @@ class StatusMensalidadeTests(TesteAutenticado):
             dia_vencimento=10,
         )
         mensalidade = Mensalidade.objects.get(aluno=aluno)
-        mensalidade.data_vencimento = date.today() - timedelta(days=1)
+        mensalidade.data_vencimento = timezone.localdate() - timedelta(days=1)
         mensalidade.save(update_fields=['data_vencimento'])
 
         resposta = self.client.get('/api/mensalidades/')
@@ -600,7 +602,7 @@ class FinanceiroTests(TesteAutenticado):
         }, format='json')
         self.assertEqual(resposta.status_code, 200, resposta.data)
         from .services import criar_mensalidade
-        proximo_mes = (date.today().replace(day=28) + timedelta(days=4)).replace(day=1)
+        proximo_mes = (timezone.localdate().replace(day=28) + timedelta(days=4)).replace(day=1)
         nova, criada = criar_mensalidade(aluno, proximo_mes)
         self.assertTrue(criada)
         antiga.refresh_from_db()
@@ -615,7 +617,7 @@ class FinanceiroTests(TesteAutenticado):
         segundo = self.aluno('B', valor_mensalidade='175.00')
         self.aluno('Experimental', experimental=True)
         self.aluno('Inativo', ativo=False)
-        proximo_mes = (date.today().replace(day=28) + timedelta(days=4)).replace(day=1)
+        proximo_mes = (timezone.localdate().replace(day=28) + timedelta(days=4)).replace(day=1)
         payload = {'mes': proximo_mes.strftime('%Y-%m')}
         primeira = self.client.post(reverse('gerar-mensalidades'), payload, format='json')
         segunda = self.client.post(reverse('gerar-mensalidades'), payload, format='json')
@@ -683,7 +685,7 @@ class FinanceiroTests(TesteAutenticado):
         self.assertEqual(resumo['status'], 'pago')
 
     def test_remocao_de_juros_nao_remove_multas(self):
-        m = self.cobranca(vencimento=date.today() - timedelta(days=1))
+        m = self.cobranca(vencimento=timezone.localdate() - timedelta(days=1))
         resposta = self.client.post(reverse('multas-mensalidade', args=[m.pk]), {
             'valor': '30.00', 'motivo': 'Danos ao equipamento',
         }, format='json')
@@ -698,12 +700,12 @@ class FinanceiroTests(TesteAutenticado):
 
     def test_nao_remove_juros_de_mensalidade_em_dia(self):
         m = Mensalidade.objects.get(aluno=self.aluno())
-        m.data_vencimento = date.today() + timedelta(days=5)
+        m.data_vencimento = timezone.localdate() + timedelta(days=5)
         m.save(update_fields=['data_vencimento'])
         self.assertEqual(self.client.post(reverse('remover-juros', args=[m.pk])).status_code, 400)
 
     def test_negociacao_individual_e_edicao_de_juros(self):
-        m = self.cobranca(vencimento=date.today() - timedelta(days=1))
+        m = self.cobranca(vencimento=timezone.localdate() - timedelta(days=1))
         resposta = self.client.patch(reverse('detalhe-mensalidade', args=[m.pk]), {
             'valor': '180.00', 'desconto': '10.00', 'juros_percentual': '5.00',
         }, format='json')
@@ -723,22 +725,22 @@ class FinanceiroTests(TesteAutenticado):
         self.assertEqual(self.client.get(reverse('detalhe-mensalidade', args=[m.pk])).data['saldo_pendente'], '200.00')
 
     def test_pagamento_legado_quita_valor_com_multa_e_juros(self):
-        m = self.cobranca(vencimento=date.today() - timedelta(days=1))
+        m = self.cobranca(vencimento=timezone.localdate() - timedelta(days=1))
         self.client.post(reverse('multas-mensalidade', args=[m.pk]), {
             'valor': '20.00', 'motivo': 'Multa de teste',
         }, format='json')
-        resposta = self.client.post(reverse('registrar_pagamento_api', args=[m.pk]), {'forma_pagamento': 'pix'}, format='json')
+        resposta = self.client.post(reverse('registrar_pagamento_api', args=[m.pk]), {'forma_pagamento': 'pix'}, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
         self.assertEqual(resposta.status_code, 201, resposta.data)
         self.assertEqual(str(m.pagamento_set.get().valor_pago), '224.00')
         m.refresh_from_db()
         self.assertEqual(m.status, 'pago')
-        self.assertEqual(self.client.post(reverse('registrar_pagamento_api', args=[m.pk]), {'forma_pagamento': 'pix'}, format='json').status_code, 400)
+        self.assertEqual(self.client.post(reverse('registrar_pagamento_api', args=[m.pk]), {'forma_pagamento': 'pix'}, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4())).status_code, 400)
 
     def test_dashboard_considera_saldo_juros_multas_e_pagamento_parcial(self):
         from .models import MultaMensalidade
-        m = self.cobranca(vencimento=date.today() - timedelta(days=5))
-        self.pagar(m, '100.00', date.today() - timedelta(days=6))
-        MultaMensalidade.objects.create(mensalidade=m, valor='20.00', motivo='Multa', data_aplicacao=date.today())
+        m = self.cobranca(vencimento=timezone.localdate() - timedelta(days=5))
+        self.pagar(m, '100.00', timezone.localdate() - timedelta(days=6))
+        MultaMensalidade.objects.create(mensalidade=m, valor='20.00', motivo='Multa', data_aplicacao=timezone.localdate())
         resposta = self.client.get(reverse('dashboard_api'), {'mes': m.mes_referencia})
         self.assertEqual(resposta.status_code, 200)
         dados = resposta.json()['receitas']
@@ -757,7 +759,7 @@ class FinanceiroTests(TesteAutenticado):
         horario = HorarioProfessor.objects.create(professor=professor, dia_semana='seg', horario=time(10))
         turma = Turma.objects.create(nome='Piano coletivo', curso=self.curso, horario=horario)
         turma.alunos.add(aluno)
-        proximo_mes = (date.today().replace(day=28) + timedelta(days=4)).replace(day=1)
+        proximo_mes = (timezone.localdate().replace(day=28) + timedelta(days=4)).replace(day=1)
         resposta = self.client.post(reverse('gerar-mensalidades'), {'mes': proximo_mes.strftime('%Y-%m')}, format='json')
         self.assertEqual(resposta.status_code, 201, resposta.data)
         nova = Mensalidade.objects.get(aluno=aluno, mes_referencia=proximo_mes.strftime('%Y-%m'))
@@ -778,7 +780,7 @@ class PagamentosTests(TesteAutenticado):
             nome='Aluno pagador', curso=self.curso, data_nascimento=date(2000, 1, 1),
             telefone='21999999999', endereco='Rua', dia_vencimento=10, experimental=True,
         )
-        self.hoje = date.today()
+        self.hoje = timezone.localdate()
         self.mensalidade = self.cobranca(self.aluno, '2026-11')
         self.lista = reverse('pagamento-list')
 
@@ -792,7 +794,7 @@ class PagamentosTests(TesteAutenticado):
         resposta = self.client.post(self.lista, {
             'mensalidade': self.mensalidade.pk, 'valor_pago': valor,
             'forma_pagamento': 'pix', **kwargs,
-        }, format='json')
+        }, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
         self.assertEqual(resposta.status_code, 201, resposta.data)
         return resposta.data
 
@@ -899,10 +901,10 @@ class PagamentosTests(TesteAutenticado):
 
     def test_legacy_aceita_valor_explicito_e_quita_saldo_sem_valor(self):
         url = reverse('registrar_pagamento_api', args=[self.mensalidade.pk])
-        primeiro = self.client.post(url, {'forma_pagamento': 'pix', 'valor_pago': '70.00'}, format='json')
+        primeiro = self.client.post(url, {'forma_pagamento': 'pix', 'valor_pago': '70.00'}, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
         self.assertEqual(primeiro.status_code, 201, primeiro.data)
         self.assertEqual(primeiro.data['resumo_mensalidade']['saldo_pendente'], '130.00')
-        segundo = self.client.post(url, {'forma_pagamento': 'pix'}, format='json')
+        segundo = self.client.post(url, {'forma_pagamento': 'pix'}, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
         self.assertEqual(segundo.status_code, 201, segundo.data)
         self.assertEqual(segundo.data['valor_pago'], '130.00')
         self.assertEqual(segundo.data['resumo_mensalidade']['status'], 'pago')
@@ -910,7 +912,7 @@ class PagamentosTests(TesteAutenticado):
     def test_legacy_exige_valor_para_pagamento_retroativo(self):
         resposta = self.client.post(reverse('registrar_pagamento_api', args=[self.mensalidade.pk]), {
             'forma_pagamento': 'pix', 'data_pagamento': (self.hoje - timedelta(days=1)).isoformat(),
-        }, format='json')
+        }, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
         self.assertEqual(resposta.status_code, 400)
         self.assertFalse(self.Pagamento.objects.exists())
 
@@ -923,7 +925,7 @@ class PagamentosTests(TesteAutenticado):
             with self.subTest(campo=campo, valor=valor):
                 payload = {'mensalidade': self.mensalidade.pk, 'valor_pago': '20.00', 'forma_pagamento': 'pix'}
                 payload[campo] = valor
-                resposta = self.client.post(self.lista, payload, format='json')
+                resposta = self.client.post(self.lista, payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid4()))
                 self.assertEqual(resposta.status_code, 400, resposta.data)
         self.assertFalse(self.Pagamento.objects.exists())
 

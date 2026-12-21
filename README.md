@@ -8,6 +8,8 @@ A aplicação centraliza informações de alunos e mensalidades e oferece recurs
 
 Consulte [as instruções de instalação, perfis e implantação](SEGURANCA.md) antes de iniciar o sistema.
 
+Consulte [o contrato financeiro e o roteiro de migração](FINANCEIRO.md) para pagamentos, auditoria, efetivação e geração mensal.
+
 ## 🛠️ Tecnologias
 
 - Python

@@ -1,9 +1,17 @@
+import hashlib
+import json
+
 from django.db import models, transaction
-from django.core.validators import MinValueValidator
+from django.core.validators import MinValueValidator, MaxValueValidator, RegexValidator
 from django.core.exceptions import ValidationError
 from decimal import Decimal
 from datetime import date
 from django.utils import timezone
+
+# Os limites superiores dos DecimalFields também excluem o NaN do numeric do PostgreSQL.
+MAX_DINHEIRO = Decimal('99999999.99')
+MAX_TAXA = Decimal('999.9999')
+
 
 class ContaProfessor(models.Model):
     usuario = models.OneToOneField('auth.User', on_delete=models.CASCADE, related_name='vinculo_professor')
@@ -24,8 +32,20 @@ class Curso(models.Model):
     def __str__(self):
         return self.nome
 
-# Aluno
+class AlunosQuerySet(models.QuerySet):
+    def bulk_create(self, objs, **kwargs):
+        if 'experimental' in (kwargs.get('update_fields') or []):
+            raise ValidationError('Use o serviço de efetivação.')
+        return super().bulk_create(objs, **kwargs)
+
+    def update(self, **kwargs):
+        if 'experimental' in kwargs:
+            raise ValidationError('Use o serviço de efetivação.')
+        return super().update(**kwargs)
+
+
 class Aluno(models.Model):
+    objects = AlunosQuerySet.as_manager()
     ordering = ['nome']
     
     nome = models.CharField(max_length=255)
@@ -35,11 +55,17 @@ class Aluno(models.Model):
     telefone = models.CharField(max_length=20)
     email = models.CharField(blank=True,null=True)
     endereco = models.TextField()
-    valor_mensalidade = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
-    dia_vencimento = models.IntegerField()
-    data_matricula = models.DateField(auto_now_add=True)
+    valor_mensalidade = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, validators=[MinValueValidator(0)])
+    dia_vencimento = models.IntegerField(validators=[MinValueValidator(1), MaxValueValidator(28)])
+    data_matricula = models.DateField(default=timezone.localdate, editable=False)
     ativo = models.BooleanField(default=True)
     experimental = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(dia_vencimento__range=(1, 28)), name='aluno_dia_valido'),
+            models.CheckConstraint(condition=models.Q(valor_mensalidade__range=(0, MAX_DINHEIRO)), name='aluno_valor_valido'),
+        ]
 
     @property
     def modalidade(self):
@@ -52,11 +78,16 @@ class Aluno(models.Model):
     def save(self, *args, **kwargs):
         gerar_inicial = kwargs.pop('gerar_mensalidade_inicial', True)
         novo = self._state.adding
+        if not novo:
+            anterior = Aluno.objects.select_for_update().get(pk=self.pk)
+            if anterior.experimental and not self.experimental:
+                raise ValidationError({'experimental': 'Use a ação de efetivação.'})
+        self.full_clean(validate_constraints=False)
         super().save(*args, **kwargs)
 
         if novo and self.ativo and not self.experimental and gerar_inicial:
             from .services import criar_mensalidade
-            criar_mensalidade(self, date.today().replace(day=1))
+            criar_mensalidade(self, timezone.localdate().replace(day=1))
 
 # Professor
 class Professor(models.Model):
@@ -243,13 +274,13 @@ class Aula(models.Model):
         if self.tipo == 'experimental' and self.hora_inicio:
             from datetime import datetime, timedelta
 
-            inicio = datetime.combine(date.today(), self.hora_inicio)
+            inicio = datetime.combine(timezone.localdate(), self.hora_inicio)
             self.hora_fim = (inicio + timedelta(minutes=30)).time()
 
         elif self.tipo == 'regular' and self.hora_inicio:
             from datetime import datetime, timedelta
 
-            inicio = datetime.combine(date.today(), self.hora_inicio)
+            inicio = datetime.combine(timezone.localdate(), self.hora_inicio)
             self.hora_fim = (inicio + timedelta(hours=1)).time()
 
         if self.data:
@@ -331,7 +362,15 @@ class ConfiguracaoFinanceira(models.Model):
     juros_tipo = models.CharField(max_length=10, choices=JUROS_CHOICES, default='unico')
 
     class Meta:
-        constraints = [models.CheckConstraint(condition=models.Q(id=1), name='config_financeira_unica')]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(id=1), name='config_financeira_unica'),
+            models.CheckConstraint(condition=models.Q(valor_individual__range=(0, MAX_DINHEIRO), valor_turma__range=(0, MAX_DINHEIRO),
+                juros_percentual__range=(0, MAX_TAXA), juros_tipo__in=['unico', 'mensal', 'diario']), name='config_valores_validos'),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
 
     @classmethod
     def atual(cls):
@@ -341,19 +380,32 @@ class ConfiguracaoFinanceira(models.Model):
         return 'Configuração financeira'
 
 
-# Mensalidade
+COMPETENCIA = r'^[0-9]{4}-(0[1-9]|1[0-2])$'
+
+
+class MensalidadesQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        if {'aluno', 'aluno_id', 'mes_referencia'} & kwargs.keys():
+            raise ValidationError('Aluno e competência da cobrança são imutáveis.')
+        return super().update(**kwargs)
+
+
 class Mensalidade(models.Model):
+    objects = MensalidadesQuerySet.as_manager()
     STATUS_CHOICES = [
         ('pendente','Pendente'),
         ('pago', 'Pago'),
         ('atrasado', 'Atrasado')
     ]
 
-    aluno = models.ForeignKey(Aluno, on_delete = models.CASCADE)
-    valor = models.DecimalField(max_digits=10, decimal_places=2)
-    desconto = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    aluno = models.ForeignKey(Aluno, on_delete=models.PROTECT)
+    valor = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
+    desconto = models.DecimalField(max_digits=10, decimal_places=2, default=0, validators=[MinValueValidator(0)])
     data_vencimento = models.DateField()
-    mes_referencia = models.CharField(max_length=12)
+    mes_referencia = models.CharField(max_length=12, validators=[
+        RegexValidator(COMPETENCIA, 'Informe a competência AAAA-MM.'),
+        RegexValidator('^0000-', 'Ano inválido.', inverse_match=True),
+    ])
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='pendente')
     modalidade = models.CharField(max_length=10, choices=[('individual', 'Individual'), ('turma', 'Turma')], null=True, blank=True)
     juros_percentual = models.DecimalField(max_digits=7, decimal_places=4, validators=[MinValueValidator(0)])
@@ -362,9 +414,25 @@ class Mensalidade(models.Model):
 
     class Meta:
         constraints = [
+            models.CheckConstraint(condition=models.Q(valor__range=(0, MAX_DINHEIRO), desconto__gte=0, desconto__lte=models.F('valor'),
+                juros_percentual__range=(0, MAX_TAXA), juros_tipo__in=['unico', 'mensal', 'diario']), name='mensalidade_valores_validos'),
+            models.CheckConstraint(condition=models.Q(mes_referencia__regex=COMPETENCIA)
+                & ~models.Q(mes_referencia__startswith='0000-'), name='mensalidade_competencia_valida'),
             models.UniqueConstraint(fields=['aluno', 'mes_referencia'], name='mensalidade_aluno_mes_unica'),
         ]
 
+    def clean(self):
+        super().clean()
+        if isinstance(self.desconto, Decimal) and isinstance(self.valor, Decimal):
+            if self.desconto.is_finite() and self.valor.is_finite() and self.desconto > self.valor:
+                raise ValidationError({'desconto': 'O desconto não pode superar o valor da mensalidade.'})
+
+    def validar_juros(self, remover=False):
+        resumo = self.resumo_financeiro()
+        if resumo['status'] != 'atrasado' or (remover and not resumo['pode_remover_juros']):
+            raise ValidationError('Altere juros apenas em cobranças atrasadas, sem repetir a isenção.')
+
+    @transaction.atomic
     def save(self, *args, **kwargs):
         if self._state.adding:
             config = ConfiguracaoFinanceira.atual()
@@ -380,11 +448,16 @@ class Mensalidade(models.Model):
                 self.juros_percentual = config.juros_percentual
             if not self.juros_tipo:
                 self.juros_tipo = config.juros_tipo
-        # Vencimento editado fora da API também deve atualizar o status na escrita.
-        elif 'data_vencimento' in (kwargs.get('update_fields') or ()):
-            self.atualizar_status()
-            kwargs['update_fields'] = set(kwargs['update_fields']) | {'status'}
+        else:
+            anterior = Mensalidade.objects.select_for_update().get(pk=self.pk)
+            if (anterior.aluno_id, anterior.mes_referencia) != (self.aluno_id, self.mes_referencia):
+                raise ValidationError('Aluno e competência da cobrança são imutáveis.')
+        self.full_clean(validate_constraints=False)
         super().save(*args, **kwargs)
+        # Releia os dados persistidos, inclusive em gravações parciais.
+        atual = Mensalidade.objects.get(pk=self.pk)
+        atual.recalcular_status()
+        self.status = atual.status
 
     def __str__(self):
         return f'{self.aluno} - {self.mes_referencia}'
@@ -400,26 +473,52 @@ class Mensalidade(models.Model):
         anterior = self.status
         self.atualizar_status()
         if anterior != self.status:
-            self.save(update_fields=['status'])
+            Mensalidade.objects.filter(pk=self.pk).update(status=self.status)
 
 
 class MultaMensalidade(models.Model):
-    mensalidade = models.ForeignKey(Mensalidade, on_delete=models.CASCADE, related_name='multas')
+    mensalidade = models.ForeignKey(Mensalidade, on_delete=models.PROTECT, related_name='multas')
     valor = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal('0.01'))])
     motivo = models.CharField(max_length=255)
     data_aplicacao = models.DateField(default=timezone.localdate)
 
     class Meta:
         ordering = ['data_aplicacao', 'id']
+        constraints = [models.CheckConstraint(condition=models.Q(valor__range=(Decimal('0.01'), MAX_DINHEIRO)), name='multa_valor_positivo')]
+
+    def clean(self):
+        if isinstance(self.data_aplicacao, date) and self.data_aplicacao > timezone.localdate():
+            raise ValidationError({'data_aplicacao': 'A data da multa não pode estar no futuro.'})
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        mensalidade = Mensalidade.objects.select_for_update().get(pk=self.mensalidade_id)
+        if not self._state.adding and not MultaMensalidade.objects.filter(pk=self.pk, mensalidade=mensalidade).exists():
+            raise ValidationError('A mensalidade da multa não pode ser alterada.')
+        self.full_clean(validate_constraints=False)
+        super().save(*args, **kwargs)
+        mensalidade.recalcular_status()
+
+    @transaction.atomic
+    def delete(self, *args, **kwargs):
+        mensalidade = Mensalidade.objects.select_for_update().get(pk=self.mensalidade_id)
+        resultado = super().delete(*args, **kwargs)
+        mensalidade.recalcular_status()
+        return resultado
 
     def __str__(self):
         return f'{self.mensalidade} - {self.motivo}'
 
-# Pagamento
-from django.utils import timezone
+class RegistroIndividual(models.QuerySet):
+    def _bloquear(self, *args, **kwargs):
+        raise ValidationError('Use a operação individual para preservar a auditoria.')
+
+    update = delete = bulk_create = bulk_update = _bloquear
+
 
 class Pagamento(models.Model):
-    mensalidade = models.ForeignKey(Mensalidade, on_delete=models.CASCADE)
+    objects = RegistroIndividual.as_manager()
+    mensalidade = models.ForeignKey(Mensalidade, on_delete=models.PROTECT)
     valor_pago = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal('0.01'))])
     data_pagamento = models.DateField(default=timezone.localdate)
 
@@ -435,39 +534,123 @@ class Pagamento(models.Model):
     class Meta:
         ordering = ['-data_pagamento', '-id']
         constraints = [
+            models.CheckConstraint(condition=models.Q(valor_pago__lte=MAX_DINHEIRO, forma_pagamento__in=['pix', 'dinheiro', 'cartao']), name='pagamento_forma_valida'),
             models.CheckConstraint(condition=models.Q(valor_pago__gt=0), name='pagamento_valor_positivo'),
         ]
 
     def clean(self):
         super().clean()
-        if self.data_pagamento and self.data_pagamento > date.today():
+        if isinstance(self.data_pagamento, date) and self.data_pagamento > timezone.localdate():
             raise ValidationError({'data_pagamento': 'A data do pagamento não pode estar no futuro.'})
 
     @transaction.atomic
-    def save(self, *args, **kwargs):
-        # Bloqueia o pagamento existente e as cobranças afetadas, sempre
-        # em ordem de ID, para serializar alterações concorrentes de saldo.
+    def save(self, *args, responsavel=None, motivo='', **kwargs):
         anterior = None
         if not self._state.adding:
-            anterior = Pagamento.objects.select_for_update().filter(pk=self.pk).values_list('mensalidade_id', flat=True).first()
+            anterior = Pagamento.objects.select_for_update().get(pk=self.pk)
+        self.full_clean(validate_constraints=False)
         ids = {self.mensalidade_id}
-        if anterior is not None:
-            ids.add(anterior)
-        mensalidades = list(Mensalidade.objects.select_for_update().filter(pk__in=ids).order_by('pk'))
+        if anterior:
+            ids.add(anterior.mensalidade_id)
+        cobrancas = list(Mensalidade.objects.select_for_update().filter(pk__in=ids).order_by('pk'))
         super().save(*args, **kwargs)
-        for mensalidade in mensalidades:
-            mensalidade.recalcular_status()
+        for cobranca in cobrancas:
+            cobranca.recalcular_status()
+        atual = Pagamento.objects.select_related('mensalidade').get(pk=self.pk)
+        AuditoriaPagamento.registrar(anterior, atual, responsavel, motivo)
 
     @transaction.atomic
-    def delete(self, *args, **kwargs):
+    def delete(self, *args, responsavel=None, motivo='', **kwargs):
         anterior = Pagamento.objects.select_for_update().get(pk=self.pk)
         mensalidade = Mensalidade.objects.select_for_update().get(pk=anterior.mensalidade_id)
         resultado = super().delete(*args, **kwargs)
         mensalidade.recalcular_status()
+        AuditoriaPagamento.registrar(anterior, None, responsavel, motivo)
         return resultado
 
     def __str__(self):
         return f"{self.mensalidade} - {self.valor_pago}"
 
 
+class OperacaoPagamento(models.Model):
+    # Sem FK para pagamento ou usuário. O recibo sobrevive às exclusões.
+    chave = models.CharField(max_length=128, primary_key=True)
+    usuario_id = models.PositiveBigIntegerField()
+    assinatura = models.CharField(max_length=64)
+    resposta = models.JSONField(null=True)
 
+    @classmethod
+    def reservar(cls, chave, usuario, dados):
+        # O índice único serializa criações simultâneas. A reserva e o recibo
+        # sempre pertencem à mesma transação que o lançamento e a auditoria.
+        if not transaction.get_connection().in_atomic_block:
+            raise RuntimeError('Reserve a operação dentro de uma transação.')
+        conteudo = json.dumps(dados, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+        assinatura = hashlib.sha256(conteudo.encode()).hexdigest()
+        operacao, nova = cls.objects.get_or_create(
+            chave=chave, defaults={'usuario_id': usuario.pk, 'assinatura': assinatura},
+        )
+        if operacao.usuario_id != usuario.pk or operacao.assinatura != assinatura:
+            raise ValidationError('Chave de idempotência já utilizada em outra operação.')
+        return operacao, nova
+
+    def concluir(self, resposta):
+        self.resposta = resposta
+        self.save(update_fields=['resposta'])
+
+
+class AuditoriaPagamento(models.Model):
+    TIPOS = [('criacao', 'Criação'), ('edicao', 'Edição'), ('transferencia', 'Transferência'), ('exclusao', 'Exclusão')]
+    objects = RegistroIndividual.as_manager()
+    pagamento_id = models.PositiveBigIntegerField(db_index=True)
+    mensalidade_id = models.PositiveBigIntegerField(db_index=True)
+    aluno_id = models.PositiveBigIntegerField(db_index=True)
+    tipo = models.CharField(max_length=15, choices=TIPOS)
+    usuario_id = models.PositiveBigIntegerField(null=True)
+    usuario_nome = models.CharField(max_length=150, blank=True)
+    ocorrido_em = models.DateTimeField(default=timezone.now, db_index=True)
+    anterior = models.JSONField(null=True)
+    posterior = models.JSONField(null=True)
+    motivo = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        ordering = ['-ocorrido_em', '-id']
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError('A auditoria é somente leitura.')
+        kwargs['force_insert'] = True
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError('A auditoria é permanente.')
+
+    @staticmethod
+    def dados(pagamento):
+        if pagamento is None:
+            return None
+        return {
+            'pagamento': pagamento.pk, 'mensalidade': pagamento.mensalidade_id,
+            'aluno': pagamento.mensalidade.aluno_id, 'mes_referencia': pagamento.mensalidade.mes_referencia,
+            'valor_pago': format(pagamento.valor_pago, '.2f'), 'data_pagamento': pagamento.data_pagamento.isoformat(),
+            'forma_pagamento': pagamento.forma_pagamento, 'numero_nota': pagamento.numero_nota,
+        }
+
+    @classmethod
+    def registrar(cls, anterior, posterior, responsavel, motivo):
+        registro = posterior or anterior
+        if not anterior:
+            tipo = 'criacao'
+        elif not posterior:
+            tipo = 'exclusao'
+        elif anterior.mensalidade_id != posterior.mensalidade_id:
+            tipo = 'transferencia'
+        else:
+            tipo = 'edicao'
+        cls.objects.create(
+            pagamento_id=registro.pk, mensalidade_id=registro.mensalidade_id,
+            aluno_id=registro.mensalidade.aluno_id, tipo=tipo,
+            usuario_id=responsavel.pk if responsavel else None,
+            usuario_nome=responsavel.get_username() if responsavel else '',
+            anterior=cls.dados(anterior), posterior=cls.dados(posterior), motivo=motivo,
+        )

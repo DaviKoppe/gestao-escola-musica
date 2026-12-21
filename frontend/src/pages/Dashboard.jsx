@@ -1,21 +1,24 @@
 import { useEffect, useState } from "react";
 import api from "../services/api";
+import { competenciaAtual } from "../services/financeiro";
 
 function Dashboard() {
-    const mesAtual = new Date().toISOString().slice(0, 7);
+    const mesAtual = competenciaAtual();
 
     const [dashboard, setDashboard] = useState(null);
     const [mes, setMes] = useState(mesAtual);
 
 
     useEffect(() => {
-        api.get(`/api/dashboard/?mes=${mes}`)
+        const controller = new AbortController()
+        api.get(`/api/dashboard/?mes=${mes}`, { signal: controller.signal })
             .then((response) => {
                 setDashboard(response.data);
             })
             .catch((error) => {
-                console.log("Erro ao carregar dashboard:", error);
+                if (!controller.signal.aborted) console.error("Falha no dashboard", error.response?.status)
             });
+        return () => controller.abort()
     }, [mes]);
 
     if (!dashboard) {

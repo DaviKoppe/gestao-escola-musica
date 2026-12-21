@@ -2,6 +2,8 @@ import { useEffect, useState } from "react"
 import api from "../services/api"
 import Aluno from "../models/Aluno"
 import FormularioAluno from "../components/FormularioAluno"
+import Quitacao from "../components/Quitacao"
+import { mensagemFinanceira } from "../services/financeiro"
 import Modal from "../components/Modal"
 
 const botaoPrimario =
@@ -14,9 +16,6 @@ const botaoPerigo =
     "px-3 py-1.5 rounded-md bg-red-500 text-white text-sm font-medium hover:bg-red-600 transition-colors";
 const botaoSucesso =
     "px-3 py-1.5 rounded-md bg-green-500 text-white text-sm font-medium hover:bg-green-600 transition-colors";
-const inputClasses =
-    "border border-gray-300 rounded-md px-3 py-2 bg-white text-gray-800 focus:outline-none focus:ring-2 focus:ring-purple-400";
-
 function Alunos() {
     const [alunos, setAlunos] = useState([])
     const [cursos, setCursos] = useState([])
@@ -24,9 +23,8 @@ function Alunos() {
     const [aluno, setAluno] = useState(new Aluno())
     const [idAlunoEditando, setIdAlunoEditando] = useState(null)
     const [idAlunoExpandido, setIdAlunoExpandido] = useState(null)
-    const [idAlunoPagando, setIdAlunoPagando] = useState(null)
-    const [formaPagamento, setFormaPagamento] = useState("pix")
-    const [numeroNota, setNumeroNota] = useState("")
+    const [pagando, setPagando] = useState(null)
+    const [erro, setErro] = useState("")
     const [modalAberto, setModalAberto] = useState(false)
 
     useEffect(() => {
@@ -43,6 +41,7 @@ function Alunos() {
 
 
     function abrirModalNovoAluno() {
+        setErro("")
         setAluno(new Aluno())
         setIdAlunoEditando(null)
         setModalAberto(true)
@@ -52,7 +51,7 @@ function Alunos() {
         const novoAluno = {
             nome: aluno.nome,
             curso: aluno.curso,
-            valor_mensalidade: aluno.mensalidade,
+            valor_mensalidade: aluno.mensalidade === "" ? null : aluno.mensalidade,
             data_nascimento: aluno.dataNascimento,
             telefone: aluno.telefone,
             endereco: aluno.endereco,
@@ -72,7 +71,7 @@ function Alunos() {
                     .then((response) => setMensalidades(response.data))
             })
             .catch((error) => {
-                console.log("Erro:", error)
+                setErro(mensagemFinanceira(error))
             })
     }
 
@@ -87,6 +86,7 @@ function Alunos() {
     }
 
     const editarAluno = (id) => {
+        setErro("")
         const alunoEncontrado = alunos.find((aluno) => aluno.id === id)
         if (alunoEncontrado) {
             setAluno(new Aluno(
@@ -108,7 +108,7 @@ function Alunos() {
         const alunoAtualizado = {
             nome: aluno.nome,
             curso: aluno.curso,
-            valor_mensalidade: aluno.mensalidade,
+            valor_mensalidade: aluno.mensalidade === "" ? null : aluno.mensalidade,
             data_nascimento: aluno.dataNascimento,
             telefone: aluno.telefone,
             endereco: aluno.endereco,
@@ -122,34 +122,7 @@ function Alunos() {
                 setAluno(new Aluno())
                 setModalAberto(false)
             })
-    }
-
-    const pagarMensalidade = (mensalidade) => {
-        const dadosPagamento = {
-            forma_pagamento: formaPagamento,
-            numero_nota: numeroNota
-        }
-
-        api.post(
-            `/api/mensalidades/${mensalidade.id}/pagar/`,
-            dadosPagamento
-        )
-            .then(() => {
-                setMensalidades(
-                    mensalidades.map((item) =>
-                        item.id === mensalidade.id
-                            ? {
-                                ...item,
-                                status: "pago"
-                            }
-                            : item
-                    )
-                )
-
-                setIdAlunoPagando(null)
-                setFormaPagamento("pix")
-                setNumeroNota("")
-            })
+            .catch(error => setErro(mensagemFinanceira(error)))
     }
 
     return (
@@ -211,54 +184,19 @@ function Alunos() {
                                     {mensalidade && (
                                         <div className="mt-3 bg-gray-50 rounded-md p-3">
                                             <h3 className="font-medium text-gray-700 mb-1">Mensalidade</h3>
-                                            <p>Valor: R$ {Number(aluno.valor_mensalidade).toFixed(2)}</p>
+                                            <p>{mensalidade.mes_referencia} · Saldo: R$ {mensalidade.saldo_pendente}</p>
                                             <p>Status: {mensalidade.status}</p>
                                             <p>Vencimento: {mensalidade.data_vencimento}</p>
 
                                             {mensalidade.status !== "pago" && (
                                                 <button
-                                                    onClick={() => setIdAlunoPagando(aluno.id)}
+                                                    onClick={() => setPagando(mensalidade)}
                                                     className={`${botaoSucesso} mt-2`}
                                                 >
                                                     Pagar
                                                 </button>
                                             )}
 
-                                            {idAlunoPagando === aluno.id && (
-                                                <div className="mt-3 flex flex-col gap-2">
-                                                    <h3 className="font-medium text-gray-700">Registrar Pagamento</h3>
-
-                                                    <label className="text-sm text-gray-600 flex flex-col gap-1">
-                                                        Forma de Pagamento:
-                                                        <select
-                                                            value={formaPagamento}
-                                                            onChange={(e) => setFormaPagamento(e.target.value)}
-                                                            className={inputClasses}
-                                                        >
-                                                            <option value="pix">Pix</option>
-                                                            <option value="dinheiro">Dinheiro</option>
-                                                            <option value="cartao">Cartão</option>
-                                                        </select>
-                                                    </label>
-
-                                                    <label className="text-sm text-gray-600 flex flex-col gap-1">
-                                                        Número da nota:
-                                                        <input
-                                                            type="text"
-                                                            value={numeroNota}
-                                                            onChange={(e) => setNumeroNota(e.target.value)}
-                                                            className={inputClasses}
-                                                        />
-                                                    </label>
-
-                                                    <button
-                                                        onClick={() => pagarMensalidade(mensalidade)}
-                                                        className={`${botaoSucesso} self-start`}
-                                                    >
-                                                        Confirmar Pagamento
-                                                    </button>
-                                                </div>
-                                            )}
                                         </div>
                                     )}
                                 </div>
@@ -268,11 +206,17 @@ function Alunos() {
                 })}
             </div>
 
+            {pagando && <Quitacao mensalidade={pagando} fechar={() => setPagando(null)}
+                atualizar={atual => {
+                    setPagando(atual)
+                    setMensalidades(lista => lista.map(m => m.id === atual.id ? atual : m))
+                }} />}
             <Modal
                 aberto={modalAberto}
                 aoFechar={() => setModalAberto(false)}
                 titulo={idAlunoEditando !== null ? "Editar aluno" : "Novo aluno"}
             >
+                {erro && <p role="alert" className="text-red-700 whitespace-pre-line">{erro}</p>}
                 <FormularioAluno
                     aluno={aluno}
                     setAluno={setAluno}

@@ -3,6 +3,7 @@ from django.urls import path
 from core import accounts
 
 from core.views import (
+    AuditoriaPagamentoViewSet, efetivar_aluno_api, previa_mensalidades_api,
     registrar_pagamento_api, lista_mensalidades, editar_aluno, lista_cursos,
     lista_dados, lista_professores, editar_professor, dashboard_api, AulaViewSet,
     HorarioProfessorViewSet, ExcecaoDisponibilidadeViewSet, disponibilidade_professor,
@@ -14,6 +15,7 @@ from core.views import (
 from rest_framework.routers import DefaultRouter
 
 router = DefaultRouter()
+router.register('api/auditoria-pagamentos', AuditoriaPagamentoViewSet, basename='auditoria-pagamento')
 router.register('api/pagamentos', PagamentoViewSet, basename='pagamento')
 router.register('turmas', TurmaViewSet, basename='turma')
 router.register('frequencias-aulas', FrequenciaAulaViewSet, basename='frequencia-aula')
@@ -54,6 +56,8 @@ urlpatterns = [
     path("api/contas/<int:pk>/", accounts.detalhe_conta, name="detalhe-conta"),
     path("api/contas/<int:pk>/redefinir-senha/", accounts.redefinir_senha, name="redefinir-senha"),
 
+    path("api/alunos/<int:id>/efetivar/", efetivar_aluno_api, name="efetivar-aluno"),
+    path("api/mensalidades/previa/", previa_mensalidades_api, name="previa-mensalidades"),
     path("api/alunos/", lista_dados, name="lista_dados"),
     path("api/alunos/<int:id>/", editar_aluno, name="editar_aluno"),
     path("api/cursos/", lista_cursos, name="lista_cursos"),

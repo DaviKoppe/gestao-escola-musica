@@ -195,7 +195,7 @@ class AcessoTests(APITestCase):
             self.assertEqual(self.client.get(rota).status_code, 200, rota)
         self.assertEqual(self.client.post('/api/cursos/', {'nome': 'Canto'}).status_code, 201)
         dados = {'mensalidade': self.mensalidade.pk, 'valor_pago': '140.00', 'forma_pagamento': 'pix'}
-        r = self.client.post('/api/pagamentos/', dados)
+        r = self.client.post('/api/pagamentos/', dados, HTTP_IDEMPOTENCY_KEY=token_urlsafe())
         self.assertEqual(r.status_code, 201)
         self.assertEqual(r.wsgi_request.user.pk, self.secretaria.pk)
         url = '/api/pagamentos/%s/' % r.data['id']

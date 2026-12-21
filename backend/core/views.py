@@ -1,3 +1,6 @@
+import re
+
+from django.utils import timezone
 from django.shortcuts import get_object_or_404
 from datetime import date, timedelta, datetime
 from decimal import Decimal
@@ -12,9 +15,12 @@ from .access import Operador, Frequencia, Configuracao
 from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
 from rest_framework import serializers as drf_serializers
-from rest_framework.exceptions import ValidationError
-from .services import gerar_aulas_recorrentes, gerar_mensalidades
-from django.db import transaction, models
+from rest_framework.exceptions import APIException, ValidationError
+from .services import (
+    gerar_aulas_recorrentes, gerar_mensalidades, efetivar_aluno, prever_mensalidades,
+    GeracaoBloqueada, inicio_competencia,
+)
+from django.db import connection, transaction, models
 from django.core.exceptions import ValidationError as DjangoValidationError
 from .serializers import AlunoSerializer, CursoSerializer, MensalidadeSerializer, PagamentoSerializer, ProfessorSerializer
 from django.http import JsonResponse
@@ -26,7 +32,7 @@ from .models import (
     Turma,
     FrequenciaAula,
     ConfiguracaoFinanceira,
-    MultaMensalidade,
+    MultaMensalidade, AuditoriaPagamento, OperacaoPagamento,
 )
 from .serializers import (
     AulaSerializer, AgendaProfessorSerializer,
@@ -36,28 +42,36 @@ from .serializers import (
     TurmaSerializer,
     FrequenciaAulaSerializer,
     ConfiguracaoFinanceiraSerializer,
-    MultaMensalidadeSerializer,
+    MultaMensalidadeSerializer, AuditoriaPagamentoSerializer, FiltrosAuditoria,
 )
 
 
 @api_view(['GET'])
 def dashboard_api(request):
-    hoje = date.today()
-    mes_ref = request.GET.get('mes') or hoje.strftime("%Y-%m")
+    # O prefetch de pagamentos e multas precisa enxergar o mesmo instante das cobranças.
+    iniciar_snapshot = not connection.in_atomic_block and connection.vendor == 'postgresql'
+    with transaction.atomic():
+        if iniciar_snapshot:
+            with connection.cursor() as cursor:
+                cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        return _dashboard(request)
 
-    ano, mes = map(int, mes_ref.split("-"))
 
-    if mes == 1:
-        mes_anterior = f"{ano - 1}-12"
-    else:
-        mes_anterior = f"{ano}-{mes - 1:02d}"
+def _dashboard(request):
+    hoje = timezone.localdate()
+    mes_ref = request.GET.get('mes') or hoje.isoformat()[:7]
+    try:
+        inicio = inicio_competencia(mes_ref)
+    except DjangoValidationError as exc:
+        raise ValidationError({'mes': exc.messages})
+    mes_anterior = (inicio - timedelta(days=1)).isoformat()[:7] if inicio > date.min else None
 
     registros = list(_mensalidades().filter(mes_referencia=mes_ref))
-    resumos = [m.resumo_financeiro() for m in registros]
+    resumos = [m.resumo_financeiro(hoje) for m in registros]
     total_recebido = sum(r['valor_pago'] for r in resumos)
 
     recebido_mes_anterior = sum(
-        m.resumo_financeiro()['valor_pago']
+        m.resumo_financeiro(hoje)['valor_pago']
         for m in _mensalidades().filter(mes_referencia=mes_anterior)
     )
 
@@ -177,6 +191,7 @@ def _alunos_professor(pid):
 
 @api_view(['GET', 'PATCH', 'DELETE'])
 @permission_classes([Operador])
+@transaction.atomic
 def editar_aluno(request, id):
     if request.professor_id:
         dados = _alunos_professor(request.professor_id).values('id', 'nome')
@@ -184,7 +199,8 @@ def editar_aluno(request, id):
 
 
     try:
-        aluno = Aluno.objects.get(id=id)
+        alunos = Aluno.objects if request.method == 'GET' else Aluno.objects.select_for_update()
+        aluno = alunos.get(id=id)
     except Aluno.DoesNotExist:
         return Response(
             {"erro": "Aluno não encontrado."},
@@ -330,9 +346,30 @@ def configuracao_financeira_api(request):
 
 
 @api_view(['POST'])
+def efetivar_aluno_api(request, id):
+    try:
+        aluno, efetivado = efetivar_aluno(id)
+    except Aluno.DoesNotExist:
+        return Response({'erro': 'Aluno não encontrado.'}, status=404)
+    except DjangoValidationError as exc:
+        raise ValidationError({'erro': exc.messages})
+    return Response({'efetivado': efetivado, 'aluno': AlunoSerializer(aluno).data})
+
+
+@api_view(['GET'])
+def previa_mensalidades_api(request):
+    try:
+        return Response(prever_mensalidades(request.query_params.get('mes')))
+    except DjangoValidationError as exc:
+        raise ValidationError({'mes': exc.messages})
+
+
+@api_view(['POST'])
 def gerar_mensalidades_api(request):
     try:
         resultado = gerar_mensalidades(request.data.get('mes'))
+    except GeracaoBloqueada as exc:
+        return Response(exc.resultado, status=400)
     except DjangoValidationError as exc:
         raise ValidationError({'erro': exc.messages})
     return Response(resultado, status=201)
@@ -363,7 +400,6 @@ def detalhe_mensalidade_api(request, mensalidade_id):
         serializer.save(juros_removidos=False)
     else:
         serializer.save()
-    mensalidade.recalcular_status()
     return Response(MensalidadeSerializer(mensalidade).data)
 
 
@@ -371,11 +407,12 @@ def detalhe_mensalidade_api(request, mensalidade_id):
 @transaction.atomic
 def remover_juros_api(request, mensalidade_id):
     mensalidade = get_object_or_404(Mensalidade.objects.select_for_update(), pk=mensalidade_id)
-    if not mensalidade.resumo_financeiro()['pode_remover_juros']:
-        raise ValidationError({'erro': 'Só é possível remover juros de mensalidade atrasada sem isenção anterior.'})
+    try:
+        mensalidade.validar_juros(remover=True)
+    except DjangoValidationError as exc:
+        raise ValidationError({'erro': exc.messages})
     mensalidade.juros_removidos = True
     mensalidade.save(update_fields=['juros_removidos'])
-    mensalidade.recalcular_status()
     return Response(MensalidadeSerializer(mensalidade).data)
 
 
@@ -387,7 +424,6 @@ def multas_mensalidade_api(request, mensalidade_id):
         serializer = MultaMensalidadeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         serializer.save(mensalidade=mensalidade)
-        mensalidade.recalcular_status()
         return Response(serializer.data, status=201)
     return Response(MultaMensalidadeSerializer(mensalidade.multas.all(), many=True).data)
 
@@ -399,13 +435,11 @@ def detalhe_multa_api(request, mensalidade_id, multa_id):
     multa = get_object_or_404(mensalidade.multas, pk=multa_id)
     if request.method == 'DELETE':
         multa.delete()
-        mensalidade.recalcular_status()
         return Response(status=204)
     if request.method == 'PATCH':
         serializer = MultaMensalidadeSerializer(multa, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
-        mensalidade.recalcular_status()
         return Response(serializer.data)
     return Response(MultaMensalidadeSerializer(multa).data)
 
@@ -420,26 +454,95 @@ def _resposta_pagamento(pagamento, status_http=200, anterior_id=None):
     return Response(dados, status=status_http)
 
 
-@api_view(['POST'])
+def _motivo(request):
+    return drf_serializers.CharField(max_length=500, allow_blank=True).run_validation(request.data.get('motivo', ''))
+
+
+class ConflitoPagamento(APIException):
+    status_code = 409
+    default_detail = 'Chave de idempotência já utilizada em outra operação.'
+
+
 @transaction.atomic
-def registrar_pagamento_api(request, mensalidade_id):
-    mensalidade = get_object_or_404(Mensalidade.objects.select_for_update(), id=mensalidade_id)
-    dados = request.data.copy()
-    dados['mensalidade'] = mensalidade.pk
-    if 'valor_pago' not in dados:
-        # Compatibilidade com a tela antiga: sem valor, quita o saldo atual.
-        if 'data_pagamento' in dados:
-            data_pagamento = drf_serializers.DateField().run_validation(dados['data_pagamento'])
-            if data_pagamento != date.today():
+def _registrar_pagamento(request, mensalidade_id=None):
+    chave = request.headers.get('Idempotency-Key', '')
+    if not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', chave):
+        raise ValidationError({'Idempotency-Key': 'Informe uma chave válida para esta operação.'})
+    if not isinstance(request.data, dict):
+        raise ValidationError('Envie um objeto de pagamento.')
+    dados = {campo: request.data[campo] for campo in request.data}
+    if set(dados) - {'mensalidade', 'valor_pago', 'data_pagamento', 'forma_pagamento', 'numero_nota', 'saldo_confirmado'}:
+        raise ValidationError('O pagamento contém campos não permitidos.')
+    if mensalidade_id is not None:
+        if str(dados.get('mensalidade', mensalidade_id)) != str(mensalidade_id):
+            raise ValidationError({'mensalidade': 'A cobrança deve corresponder à URL.'})
+        dados['mensalidade'] = mensalidade_id
+
+    # Compare a intenção antes de resolver a data ou o saldo implícito.
+    try:
+        operacao, nova = OperacaoPagamento.reservar(chave, request.user, dados)
+    except DjangoValidationError:
+        raise ConflitoPagamento()
+    except (ValueError, TypeError):
+        raise ValidationError('Os campos do pagamento devem conter valores JSON válidos.')
+    if not nova:
+        return Response(operacao.resposta, status=201, headers={'Idempotency-Replayed': 'true'})
+
+    if 'saldo_confirmado' in dados and (mensalidade_id is None or 'valor_pago' in dados):
+        raise ValidationError('Use saldo_confirmado apenas na quitação sem valor_pago.')
+    if mensalidade_id is not None:
+        mensalidade = get_object_or_404(Mensalidade.objects.select_for_update(), pk=mensalidade_id)
+        if 'valor_pago' not in dados:
+            hoje = timezone.localdate()
+            if 'data_pagamento' in dados and drf_serializers.DateField().run_validation(dados['data_pagamento']) != hoje:
                 raise ValidationError({'valor_pago': 'Informe o valor para registrar pagamento em outra data.'})
-        saldo = mensalidade.resumo_financeiro()['saldo_pendente']
-        if saldo <= 0:
-            raise ValidationError({'erro': 'A mensalidade não possui saldo pendente.'})
-        dados['valor_pago'] = saldo
+            saldo = mensalidade.resumo_financeiro(hoje)['saldo_pendente']
+            if 'saldo_confirmado' in dados:
+                confirmado = drf_serializers.DecimalField(max_digits=20, decimal_places=2).run_validation(
+                    dados.pop('saldo_confirmado'))
+                if saldo != confirmado:
+                    raise ConflitoPagamento('Saldo alterado. Atualize a mensalidade e confirme o novo valor.')
+            if saldo <= 0:
+                raise ValidationError({'erro': 'A mensalidade não possui saldo pendente.'})
+            dados.update(valor_pago=saldo, data_pagamento=hoje)
     serializer = PagamentoSerializer(data=dados)
     serializer.is_valid(raise_exception=True)
-    pagamento = serializer.save()
-    return _resposta_pagamento(pagamento, status_http=201)
+    pagamento = Pagamento(**serializer.validated_data)
+    pagamento.save(responsavel=request.user)
+    resposta = _resposta_pagamento(pagamento, status_http=201)
+    operacao.concluir(resposta.data)
+    return resposta
+
+
+@api_view(['POST'])
+def registrar_pagamento_api(request, mensalidade_id):
+    return _registrar_pagamento(request, mensalidade_id)
+
+
+class AuditoriaPagamentoViewSet(viewsets.ReadOnlyModelViewSet):
+    serializer_class = AuditoriaPagamentoSerializer
+    queryset = AuditoriaPagamento.objects.all()
+
+    def get_queryset(self):
+        registros = super().get_queryset()
+        filtros = FiltrosAuditoria(data=self.request.query_params)
+        filtros.is_valid(raise_exception=True)
+        dados = filtros.validated_data
+        for campo in ('mensalidade', 'aluno'):
+            if campo in dados:
+                # Uma transferência pertence ao histórico da origem e do destino.
+                registros = registros.filter(
+                    Q(**{campo + '_id': dados[campo]}) | Q(**{'anterior__' + campo: dados[campo]})
+                )
+        if 'pagamento' in dados:
+            registros = registros.filter(pagamento_id=dados['pagamento'])
+        if 'tipo' in dados:
+            registros = registros.filter(tipo=dados['tipo'])
+        if 'data_inicio' in dados:
+            registros = registros.filter(ocorrido_em__date__gte=dados['data_inicio'])
+        if 'data_fim' in dados:
+            registros = registros.filter(ocorrido_em__date__lte=dados['data_fim'])
+        return registros
 
 
 class PagamentoPaginacao(PageNumberPagination):
@@ -506,12 +609,8 @@ class PagamentoViewSet(viewsets.ModelViewSet):
                 return self.get_paginated_response(self.get_serializer(pagina, many=True).data)
         return Response(self.get_serializer(queryset, many=True).data)
 
-    @transaction.atomic
     def create(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        pagamento = serializer.save()
-        return _resposta_pagamento(pagamento, status_http=201)
+        return _registrar_pagamento(request)
 
     @transaction.atomic
     def update(self, request, *args, **kwargs):
@@ -525,14 +624,16 @@ class PagamentoViewSet(viewsets.ModelViewSet):
             dados['data_pagamento'] = pagamento.data_pagamento.isoformat()
         serializer = self.get_serializer(pagamento, data=dados, partial=parcial)
         serializer.is_valid(raise_exception=True)
-        pagamento = serializer.save()
+        for campo, valor in serializer.validated_data.items():
+            setattr(pagamento, campo, valor)
+        pagamento.save(responsavel=request.user, motivo=_motivo(request))
         return _resposta_pagamento(pagamento, anterior_id=anterior_id)
 
     @transaction.atomic
     def destroy(self, request, *args, **kwargs):
         pagamento = get_object_or_404(Pagamento.objects.select_for_update(), pk=kwargs['pk'])
         self.check_object_permissions(request, pagamento)
-        pagamento.delete()
+        pagamento.delete(responsavel=request.user, motivo=_motivo(request))
         return Response(status=204)
 
 

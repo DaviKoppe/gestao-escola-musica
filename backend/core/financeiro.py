@@ -1,6 +1,7 @@
 """Cálculos financeiros determinísticos por data, sem juros compostos."""
 from calendar import monthrange
-from datetime import date, timedelta
+from datetime import timedelta
+from django.utils import timezone
 from decimal import Decimal, ROUND_HALF_UP
 
 ZERO = Decimal('0.00')
@@ -32,7 +33,7 @@ def _incidencias(mensalidade, referencia):
 
 
 def calcular_mensalidade(mensalidade, referencia=None):
-    referencia = referencia or date.today()
+    referencia = referencia or timezone.localdate()
     principal = max(ZERO, dinheiro(Decimal(mensalidade.valor) - Decimal(mensalidade.desconto)))
     taxa = Decimal(mensalidade.juros_percentual or ZERO) / 100
     juros = ZERO

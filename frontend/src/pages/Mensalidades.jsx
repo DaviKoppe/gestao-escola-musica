@@ -1,17 +1,10 @@
 import { useEffect, useState } from "react";
 import api from "../services/api"
-import Modal from "../components/Modal"
+import Quitacao from "../components/Quitacao"
+import { competenciaAtual, mensagemFinanceira } from "../services/financeiro"
 
-const botaoPrimario =
-    "px-4 py-2 rounded-md bg-purple-500 text-white text-sm font-medium hover:bg-purple-600 transition-colors";
-const botaoNeutro =
-    "px-3 py-1.5 rounded-md border border-gray-300 text-gray-600 text-sm font-medium hover:bg-gray-100 transition-colors bg-white";
 const botaoSucesso =
     "px-3 py-1.5 rounded-md bg-green-500 text-white text-sm font-medium hover:bg-green-600 transition-colors";
-const inputClasses =
-    "border border-gray-300 rounded-md px-3 py-2 bg-white text-gray-800 focus:outline-none focus:ring-2 focus:ring-purple-400 w-full";
-const labelClasses = "text-sm text-gray-600 flex flex-col gap-1";
-
 const estilosPorStatus = {
     pago: "bg-green-100 text-green-700",
     pendente: "bg-amber-100 text-amber-700",
@@ -26,8 +19,7 @@ const textoPorStatus = {
 
 function Mensalidades() {
     const [mensalidades, setMensalidades] = useState([]);
-    const [formaPagamento, setFormaPagamento] = useState("pix");
-    const [numeroNota, setNumeroNota] = useState("");
+    const [aviso, setAviso] = useState("")
     const [mensalidadeSelecionada, setMensalidadeSelecionada] = useState(null);
     const [filtro, setFiltro] = useState("todas");
 
@@ -40,37 +32,19 @@ function Mensalidades() {
     });
 
     useEffect(() => {
-        carregarMensalidades();
-    }, []);
-
-    function carregarMensalidades() {
         api.get("/api/mensalidades/")
-            .then((response) => {
-                setMensalidades(response.data);
-            })
-            .catch((error) => {
-                console.log("Erro ao carregar mensalidades:", error);
-            });
-    }
+            .then(({ data }) => setMensalidades(data))
+            .catch(error => setAviso(mensagemFinanceira(error)))
+    }, [])
 
-    function registrarPagamento() {
-        api.post(
-            `/api/mensalidades/${mensalidadeSelecionada.id}/pagar/`,
-            {
-                forma_pagamento: formaPagamento,
-                numero_nota: numeroNota
-            }
-        )
-            .then(() => {
-                carregarMensalidades();
-
-                setMensalidadeSelecionada(null);
-                setFormaPagamento("pix");
-                setNumeroNota("");
-            })
-            .catch((error) => {
-                console.log("Erro ao registrar pagamento:", error);
-            });
+    async function conferir() {
+        try {
+            const { data } = await api.get("/api/mensalidades/previa/", { params: { mes: competenciaAtual() } })
+            setAviso(data.pode_gerar ? "Nenhum impedimento cadastral nesta competência." :
+                data.impedimentos.map(i => `${i.nome} (#${i.aluno}) — ${i.motivo}`).join("\n"))
+        } catch (error) {
+            setAviso(mensagemFinanceira(error))
+        }
     }
 
     function classeFiltro(valor) {
@@ -87,6 +61,8 @@ function Mensalidades() {
                 <p className="text-gray-400 mt-1">Acompanhe e registre os pagamentos dos alunos.</p>
             </div>
 
+            <button onClick={conferir} className="text-sm text-purple-300 mb-3">Verificar impedimentos de {competenciaAtual()}</button>
+            {aviso && <p role="status" className="whitespace-pre-line text-amber-200">{aviso}</p>}
             <div className="flex gap-2 mb-6">
                 <button onClick={() => setFiltro("todas")} className={classeFiltro("todas")}>
                     Todas
@@ -118,7 +94,7 @@ function Mensalidades() {
                                 </div>
 
                                 <p className="text-sm text-gray-500 mt-1">
-                                    R$ {Number(mensalidade.valor).toFixed(2)} · Vencimento: {mensalidade.data_vencimento} · Ref: {mensalidade.mes_referencia}
+                                    Total R$ {mensalidade.valor_total} · Saldo R$ {mensalidade.saldo_pendente} · Vencimento: {mensalidade.data_vencimento} · Ref: {mensalidade.mes_referencia}
                                 </p>
                             </div>
 
@@ -139,56 +115,12 @@ function Mensalidades() {
                 )}
             </div>
 
-            <Modal
-                aberto={mensalidadeSelecionada !== null}
-                aoFechar={() => setMensalidadeSelecionada(null)}
-                titulo="Registrar Pagamento"
-            >
-                {mensalidadeSelecionada && (
-                    <div className="flex flex-col gap-3">
-                        <p className="text-sm text-gray-600">
-                            Aluno: <span className="font-medium text-gray-800">{mensalidadeSelecionada.aluno_nome}</span>
-                        </p>
-
-                        <p className="text-sm text-gray-600">
-                            Valor: <span className="font-medium text-gray-800">R$ {Number(mensalidadeSelecionada.valor).toFixed(2)}</span>
-                        </p>
-
-                        <label className={labelClasses}>
-                            Forma de pagamento
-                            <select
-                                value={formaPagamento}
-                                onChange={(event) => setFormaPagamento(event.target.value)}
-                                className={inputClasses}
-                            >
-                                <option value="pix">Pix</option>
-                                <option value="dinheiro">Dinheiro</option>
-                                <option value="cartao">Cartão</option>
-                            </select>
-                        </label>
-
-                        <label className={labelClasses}>
-                            Número da nota (opcional)
-                            <input
-                                type="text"
-                                value={numeroNota}
-                                onChange={(event) => setNumeroNota(event.target.value)}
-                                className={inputClasses}
-                            />
-                        </label>
-
-                        <div className="flex gap-3 mt-2">
-                            <button onClick={registrarPagamento} className={botaoPrimario}>
-                                Confirmar Pagamento
-                            </button>
-
-                            <button onClick={() => setMensalidadeSelecionada(null)} className={botaoNeutro}>
-                                Cancelar
-                            </button>
-                        </div>
-                    </div>
-                )}
-            </Modal>
+            {mensalidadeSelecionada && <Quitacao mensalidade={mensalidadeSelecionada}
+                fechar={() => setMensalidadeSelecionada(null)}
+                atualizar={atual => {
+                    setMensalidadeSelecionada(atual)
+                    setMensalidades(lista => lista.map(m => m.id === atual.id ? atual : m))
+                }} />}
         </div>
     )
 }

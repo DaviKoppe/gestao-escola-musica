@@ -1,7 +1,7 @@
-from datetime import date
+from django.utils import timezone
 from decimal import Decimal
 from rest_framework import serializers
-from .models import Aluno, Curso, Mensalidade, Pagamento, Professor, HorarioProfessor, ExcecaoDisponibilidade, Aula, RecorrenciaAula, Turma, FrequenciaAula, ConfiguracaoFinanceira, MultaMensalidade
+from .models import AuditoriaPagamento, Aluno, Curso, Mensalidade, Pagamento, Professor, HorarioProfessor, ExcecaoDisponibilidade, Aula, RecorrenciaAula, Turma, FrequenciaAula, ConfiguracaoFinanceira, MultaMensalidade
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models, transaction
 
@@ -49,6 +49,8 @@ class AlunoSerializer(serializers.ModelSerializer):
     valor_mensalidade = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0, allow_null=True, required=False)
 
     def validate(self, data):
+        if self.instance and self.instance.experimental and data.get('experimental') is False:
+            raise serializers.ValidationError({'experimental': 'Use a ação de efetivação.'})
         turma = data.get('turma_inicial')
         if turma:
             if self.instance:
@@ -61,7 +63,6 @@ class AlunoSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def create(self, validated_data):
-        from datetime import date
         from .services import criar_mensalidade
         turma = validated_data.pop('turma_inicial', None)
         aluno = Aluno(**validated_data)
@@ -70,7 +71,7 @@ class AlunoSerializer(serializers.ModelSerializer):
             turma.alunos.add(aluno)
         if aluno.ativo and not aluno.experimental:
             try:
-                criar_mensalidade(aluno, date.today().replace(day=1))
+                criar_mensalidade(aluno, timezone.localdate().replace(day=1))
             except DjangoValidationError as exc:
                 raise serializers.ValidationError({'valor_mensalidade': exc.messages})
         return aluno
@@ -117,10 +118,31 @@ class MultaMensalidadeSerializer(serializers.ModelSerializer):
         read_only_fields = ['mensalidade']
 
     def validate_data_aplicacao(self, value):
-        from datetime import date
-        if value > date.today():
+        if value > timezone.localdate():
             raise serializers.ValidationError('A data da multa não pode estar no futuro.')
         return value
+
+
+class AuditoriaPagamentoSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AuditoriaPagamento
+        fields = ('id', 'pagamento_id', 'mensalidade_id', 'aluno_id', 'tipo', 'usuario_id',
+                  'usuario_nome', 'ocorrido_em', 'anterior', 'posterior', 'motivo')
+        read_only_fields = fields
+
+
+class FiltrosAuditoria(serializers.Serializer):
+    pagamento = serializers.IntegerField(min_value=1, required=False)
+    mensalidade = serializers.IntegerField(min_value=1, required=False)
+    aluno = serializers.IntegerField(min_value=1, required=False)
+    tipo = serializers.ChoiceField(choices=AuditoriaPagamento.TIPOS, required=False)
+    data_inicio = serializers.DateField(required=False)
+    data_fim = serializers.DateField(required=False)
+
+    def validate(self, dados):
+        if 'data_inicio' in dados and 'data_fim' in dados and dados['data_inicio'] > dados['data_fim']:
+            raise serializers.ValidationError('Período de auditoria inválido.')
+        return dados
 
 
 class PagamentoSerializer(serializers.ModelSerializer):
@@ -128,7 +150,7 @@ class PagamentoSerializer(serializers.ModelSerializer):
     aluno_nome = serializers.CharField(source='mensalidade.aluno.nome', read_only=True)
     mes_referencia = serializers.CharField(source='mensalidade.mes_referencia', read_only=True)
     valor_pago = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal('0.01'))
-    data_pagamento = serializers.DateField(required=False, default=date.today)
+    data_pagamento = serializers.DateField(required=False, default=timezone.localdate)
 
     class Meta:
         model = Pagamento
@@ -138,7 +160,7 @@ class PagamentoSerializer(serializers.ModelSerializer):
         ]
 
     def validate_data_pagamento(self, value):
-        if value > date.today():
+        if value > timezone.localdate():
             raise serializers.ValidationError('A data do pagamento não pode estar no futuro.')
         return value
 
@@ -174,13 +196,17 @@ class MensalidadeSerializer(serializers.ModelSerializer):
         read_only_fields = ['aluno', 'mes_referencia', 'status', 'modalidade', 'juros_removidos']
 
     def validate(self, data):
+        if {'aluno', 'mes_referencia', 'modalidade'} & self.initial_data.keys():
+            raise serializers.ValidationError('Aluno, competência e modalidade da cobrança são imutáveis.')
         valor = data.get('valor', self.instance.valor)
         desconto = data.get('desconto', self.instance.desconto)
         if desconto > valor:
             raise serializers.ValidationError({'desconto': 'O desconto não pode superar o valor da mensalidade.'})
         if any(campo in data for campo in ('juros_percentual', 'juros_tipo')):
-            if self.instance.resumo_financeiro()['status'] != 'atrasado':
-                raise serializers.ValidationError({'juros_percentual': 'Só altere manualmente juros de mensalidades atrasadas.'})
+            try:
+                self.instance.validar_juros()
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError({'juros_percentual': exc.messages})
         return data
 
     def to_representation(self, instance):
