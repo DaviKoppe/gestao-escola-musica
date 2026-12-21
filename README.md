@@ -4,6 +4,10 @@ Sistema web desenvolvido para auxiliar na gestão de uma escola de música, a pa
 
 A aplicação centraliza informações de alunos e mensalidades e oferece recursos para organização e acompanhamento da rotina administrativa da escola.
 
+## Segurança e primeiro acesso
+
+Consulte [as instruções de instalação, perfis e implantação](SEGURANCA.md) antes de iniciar o sistema.
+
 ## 🛠️ Tecnologias
 
 - Python

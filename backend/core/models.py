@@ -5,6 +5,16 @@ from decimal import Decimal
 from datetime import date
 from django.utils import timezone
 
+class ContaProfessor(models.Model):
+    usuario = models.OneToOneField('auth.User', on_delete=models.CASCADE, related_name='vinculo_professor')
+    professor = models.OneToOneField('Professor', on_delete=models.PROTECT, related_name='vinculo_conta')
+
+
+class LimiteLogin(models.Model):
+    chave = models.CharField(max_length=64, primary_key=True)
+    expira = models.DateTimeField(db_index=True)
+    tentativas = models.PositiveIntegerField(default=0)
+
 class Curso(models.Model):
     nome = models.CharField(max_length=100, unique=True)
 
@@ -370,6 +380,10 @@ class Mensalidade(models.Model):
                 self.juros_percentual = config.juros_percentual
             if not self.juros_tipo:
                 self.juros_tipo = config.juros_tipo
+        # Vencimento editado fora da API também deve atualizar o status na escrita.
+        elif 'data_vencimento' in (kwargs.get('update_fields') or ()):
+            self.atualizar_status()
+            kwargs['update_fields'] = set(kwargs['update_fields']) | {'status'}
         super().save(*args, **kwargs)
 
     def __str__(self):

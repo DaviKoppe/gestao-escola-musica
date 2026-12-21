@@ -1,24 +1,22 @@
-from django.shortcuts import render
-from django.shortcuts import redirect, get_object_or_404
+from django.shortcuts import get_object_or_404
 from datetime import date, timedelta, datetime
 from decimal import Decimal
 from django.utils.dateparse import parse_date
 from .models import Aluno, Mensalidade, Pagamento, Professor, Curso
-from django.db.models import Sum, Count, Q
-import json
+from django.db.models import Count, Q
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status, viewsets
-from rest_framework.decorators import api_view
+from rest_framework.decorators import api_view, permission_classes
+from .access import Operador, Frequencia, Configuracao
 from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
 from rest_framework import serializers as drf_serializers
 from rest_framework.exceptions import ValidationError
-from .services import gerar_aulas_recorrentes, gerar_mensalidades, criar_mensalidade
+from .services import gerar_aulas_recorrentes, gerar_mensalidades
 from django.db import transaction, models
 from django.core.exceptions import ValidationError as DjangoValidationError
 from .serializers import AlunoSerializer, CursoSerializer, MensalidadeSerializer, PagamentoSerializer, ProfessorSerializer
-from django.views.decorators.csrf import csrf_exempt
 from django.http import JsonResponse
 from .models import (
     Aula,
@@ -31,7 +29,7 @@ from .models import (
     MultaMensalidade,
 )
 from .serializers import (
-    AulaSerializer,
+    AulaSerializer, AgendaProfessorSerializer,
     HorarioProfessorSerializer,
     ExcecaoDisponibilidadeSerializer,
     RecorrenciaAulaSerializer,
@@ -42,63 +40,7 @@ from .serializers import (
 )
 
 
-def dashboard(request):
-    hoje = date.today()
-    mes_ref = request.GET.get('mes') or hoje.strftime("%Y-%m")
-
-    mensalidades = Mensalidade.objects.filter(mes_referencia=mes_ref)
-    alunos_experimentais = Aluno.objects.filter(
-        experimental=True,
-        ativo=True
-    )
-    registros = list(_mensalidades().filter(mes_referencia=mes_ref))
-    _atualizar_statuses(registros)
-    resumos = [m.resumo_financeiro() for m in registros]
-    total_recebido = sum(r['valor_pago'] for r in resumos)
-    total_pendente = sum(r['saldo_pendente'] for r in resumos if r['status'] == 'pendente')
-    total_atrasado = sum(r['saldo_pendente'] for r in resumos if r['status'] == 'atrasado')
-
-    agrupados = {}
-    for mensalidade, resumo in zip(registros, resumos):
-        if resumo['status'] == 'atrasado':
-            item = agrupados.setdefault(mensalidade.aluno_id, {
-                'aluno': mensalidade.aluno_id, 'aluno__nome': mensalidade.aluno.nome, 'total': 0,
-            })
-            item['total'] += resumo['saldo_pendente']
-    inadimplentes = list(agrupados.values())
-    
-    mensalidades_atrasadas = mensalidades_atrasadas = mensalidades.filter(status='atrasado')
-    
-    qtd_inadimplentes = mensalidades.filter(status='atrasado') \
-        .values('aluno') \
-        .distinct() \
-        .count()
-    
-    dados_grafico = (
-        Pagamento.objects
-        .filter(data_pagamento__lte=hoje)
-        .values('mensalidade__mes_referencia')
-        .annotate(total=Sum('valor_pago'))
-        .order_by('mensalidade__mes_referencia')
-    )
-
-    context = {
-        'total_recebido': total_recebido,
-        'total_pendente': total_pendente,
-        'total_atrasado': total_atrasado,
-        'quantidade': mensalidades.count(),
-        'inadimplentes': inadimplentes,
-        'qtd_inadimplentes': qtd_inadimplentes,
-        'mes_ref': mes_ref,
-        'grafico_labels': json.dumps([d['mensalidade__mes_referencia'] for d in dados_grafico]),
-        'grafico_valores': json.dumps([float(d['total']) for d in dados_grafico]),
-        'mensalidades_atrasadas': mensalidades_atrasadas,
-        'alunos_experimentais': alunos_experimentais,
-    }
-
-    return render(request, 'dashboard.html', context)
-
-
+@api_view(['GET'])
 def dashboard_api(request):
     hoje = date.today()
     mes_ref = request.GET.get('mes') or hoje.strftime("%Y-%m")
@@ -110,12 +52,7 @@ def dashboard_api(request):
     else:
         mes_anterior = f"{ano}-{mes - 1:02d}"
 
-    mensalidades = Mensalidade.objects.filter(
-        mes_referencia=mes_ref
-    )
-
     registros = list(_mensalidades().filter(mes_referencia=mes_ref))
-    _atualizar_statuses(registros)
     resumos = [m.resumo_financeiro() for m in registros]
     total_recebido = sum(r['valor_pago'] for r in resumos)
 
@@ -145,14 +82,11 @@ def dashboard_api(request):
     total_excedente = sum((r['valor_excedente'] for r in resumos), Decimal('0.00'))
     recebido_aplicado = total_recebido - total_excedente
 
-    quantidade_mensalidades = mensalidades.count()
-    quantidade_pagas = mensalidades.filter(status='pago').count()
-    quantidade_pendentes = mensalidades.filter(status='pendente').count()
-    quantidade_atrasadas = mensalidades.filter(status='atrasado').count()
-
-    qtd_inadimplentes = mensalidades.filter(
-        status='atrasado'
-    ).values('aluno').distinct().count()
+    quantidade_mensalidades = len(registros)
+    quantidade_pagas = sum(r['status'] == 'pago' for r in resumos)
+    quantidade_pendentes = sum(r['status'] == 'pendente' for r in resumos)
+    quantidade_atrasadas = sum(r['status'] == 'atrasado' for r in resumos)
+    qtd_inadimplentes = len({m.aluno_id for m, r in zip(registros, resumos) if r['status'] == 'atrasado'})
 
     quantidade_alunos = Aluno.objects.filter(ativo=True).count()
 
@@ -214,60 +148,13 @@ def dashboard_api(request):
         },
     })
 
-@transaction.atomic
-def registrar_pagamento(request, mensalidade_id):
-    mensalidade = get_object_or_404(Mensalidade.objects.select_for_update(), id=mensalidade_id)
-
-    if request.method == 'POST':
-        forma = request.POST.get('forma_pagamento')
-        nota = request.POST.get('numero_nota')
-
-        saldo = mensalidade.resumo_financeiro()['saldo_pendente']
-        if saldo > 0:
-            serializer = PagamentoSerializer(data={
-                'mensalidade': mensalidade.pk, 'valor_pago': saldo,
-                'data_pagamento': date.today(), 'forma_pagamento': forma, 'numero_nota': nota,
-            })
-            if not serializer.is_valid():
-                return JsonResponse(serializer.errors, status=400)
-            serializer.save()
-
-        return redirect('dashboard')
-
-    return render(request, 'registrar_pagamento.html', {
-        'mensalidade': mensalidade
-    })
-
-def historico_aluno(request, aluno_id):
-    aluno = get_object_or_404(Aluno, id=aluno_id)
-
-    pagamentos = Pagamento.objects.filter(
-        mensalidade__aluno=aluno
-    ).select_related('mensalidade').order_by('-data_pagamento', '-pk')
-
-    return render(request, 'historico_aluno.html',{
-        'aluno': aluno,
-        'pagamentos': pagamentos
-    })
-
-@transaction.atomic
-def efetivar_aluno(request, aluno_id):
-    aluno = get_object_or_404(Aluno.objects.select_for_update(), id=aluno_id)
-    if aluno.experimental:
-        aluno.experimental = False
-        aluno.save(update_fields=['experimental'])
-        try:
-            criar_mensalidade(aluno, date.today().replace(day=1))
-        except DjangoValidationError as exc:
-            transaction.set_rollback(True)
-            return JsonResponse({'erro': exc.messages}, status=400)
-    return redirect('dashboard')
-
-
 @api_view(['GET', 'POST'])
+@permission_classes([Operador])
 def lista_dados(request):
 
     if request.method == 'GET':
+        if request.professor_id:
+            return Response(list(_alunos_professor(request.professor_id).values('id', 'nome')))
         dados = Aluno.objects.filter(ativo=True)
         serializer = AlunoSerializer(dados, many=True)
         return Response(serializer.data)
@@ -281,8 +168,20 @@ def lista_dados(request):
 
         return Response(serializer.errors, status=400)
 
-@api_view(['PATCH', 'DELETE'])
+def _alunos_professor(pid):
+    return Aluno.objects.filter(
+        Q(aulas__professor_id=pid) | Q(frequencias__aula__professor_id=pid)
+        | Q(turmas__horario__professor_id=pid)
+    ).distinct()
+
+
+@api_view(['GET', 'PATCH', 'DELETE'])
+@permission_classes([Operador])
 def editar_aluno(request, id):
+    if request.professor_id:
+        dados = _alunos_professor(request.professor_id).values('id', 'nome')
+        return Response(get_object_or_404(dados, pk=id))
+
 
     try:
         aluno = Aluno.objects.get(id=id)
@@ -291,6 +190,9 @@ def editar_aluno(request, id):
             {"erro": "Aluno não encontrado."},
             status=404
         )
+
+    if request.method == 'GET':
+        return Response(AlunoSerializer(aluno).data)
 
     if request.method == 'PATCH':
         serializer = AlunoSerializer(
@@ -315,8 +217,15 @@ def editar_aluno(request, id):
         )
 
 @api_view(['GET', 'POST'])
+@permission_classes([Operador])
 def lista_cursos(request):
     if request.method == 'GET':
+        if request.professor_id:
+            pid = request.professor_id
+            dados = Curso.objects.filter(
+                Q(professores=pid) | Q(aulas__professor_id=pid) | Q(turmas__horario__professor_id=pid)
+            ).distinct()
+            return Response(list(dados.values('id', 'nome')))
         dados = Curso.objects.annotate(
             quantidade_alunos=Count(
                 'alunos',
@@ -342,10 +251,13 @@ def lista_cursos(request):
     request_body=ProfessorSerializer,
 )
 @api_view(['GET', 'POST'])
+@permission_classes([Operador])
 def lista_professores(request):
 
     if request.method == 'GET':
         dados = Professor.objects.all()
+        if request.professor_id:
+            dados = dados.filter(pk=request.professor_id)
         serializer = ProfessorSerializer(dados, many=True)
         return Response(serializer.data)
 
@@ -358,8 +270,15 @@ def lista_professores(request):
 
         return Response(serializer.errors, status=400)
 
-@api_view(['PATCH', 'DELETE'])
+@api_view(['GET', 'PATCH', 'DELETE'])
+@permission_classes([Operador])
 def editar_professor(request, id):
+    if request.method == 'GET':
+        dados = Professor.objects.all()
+        if request.professor_id:
+            dados = dados.filter(pk=request.professor_id)
+        return Response(ProfessorSerializer(get_object_or_404(dados, pk=id)).data)
+
     try:
         professor = Professor.objects.get(id=id)
     except Professor.DoesNotExist:
@@ -397,26 +316,16 @@ def _mensalidades():
     )
 
 
-def _atualizar_statuses(mensalidades):
-    # Não sobrescreve o status calculado por uma operação concorrente
-    # usando pagamentos antigos carregados antes do bloqueio.
-    for mensalidade in mensalidades:
-        status_calculado = mensalidade.resumo_financeiro()['status']
-        if status_calculado != mensalidade.status:
-            with transaction.atomic():
-                atual = Mensalidade.objects.select_for_update().get(pk=mensalidade.pk)
-                atual.recalcular_status()
-                mensalidade.status = atual.status
-
-
 @api_view(['GET', 'PATCH'])
+@permission_classes([Configuracao])
 def configuracao_financeira_api(request):
+    if request.method == 'GET':
+        config = ConfiguracaoFinanceira.objects.filter(pk=1).first() or ConfiguracaoFinanceira()
+        return Response(ConfiguracaoFinanceiraSerializer(config).data)
     config = ConfiguracaoFinanceira.atual()
-    serializer = ConfiguracaoFinanceiraSerializer(config)
-    if request.method == 'PATCH':
-        serializer = ConfiguracaoFinanceiraSerializer(config, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        serializer.save()
+    serializer = ConfiguracaoFinanceiraSerializer(config, data=request.data, partial=True)
+    serializer.is_valid(raise_exception=True)
+    serializer.save()
     return Response(serializer.data)
 
 
@@ -439,21 +348,21 @@ def lista_mensalidades(request):
     if aluno:
         dados = dados.filter(aluno_id=aluno)
     dados = list(dados.order_by('-mes_referencia', 'aluno__nome', 'pk'))
-    _atualizar_statuses(dados)
     return Response(MensalidadeSerializer(dados, many=True).data)
 
 
 @api_view(['GET', 'PATCH'])
 @transaction.atomic
 def detalhe_mensalidade_api(request, mensalidade_id):
+    if request.method == 'GET':
+        return Response(MensalidadeSerializer(get_object_or_404(_mensalidades(), pk=mensalidade_id)).data)
     mensalidade = get_object_or_404(Mensalidade.objects.select_for_update(), pk=mensalidade_id)
-    if request.method == 'PATCH':
-        serializer = MensalidadeSerializer(mensalidade, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        if 'juros_percentual' in serializer.validated_data or 'juros_tipo' in serializer.validated_data:
-            serializer.save(juros_removidos=False)
-        else:
-            serializer.save()
+    serializer = MensalidadeSerializer(mensalidade, data=request.data, partial=True)
+    serializer.is_valid(raise_exception=True)
+    if 'juros_percentual' in serializer.validated_data or 'juros_tipo' in serializer.validated_data:
+        serializer.save(juros_removidos=False)
+    else:
+        serializer.save()
     mensalidade.recalcular_status()
     return Response(MensalidadeSerializer(mensalidade).data)
 
@@ -675,11 +584,14 @@ class ExcecaoDisponibilidadeViewSet(viewsets.ModelViewSet):
 
 
 class TurmaViewSet(viewsets.ModelViewSet):
+    permission_classes = [Operador]
     serializer_class = TurmaSerializer
     queryset = Turma.objects.select_related('curso', 'horario__professor').prefetch_related('alunos')
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        if self.request.professor_id:
+            queryset = queryset.filter(horario__professor_id=self.request.professor_id)
         for campo in ('curso', 'horario__professor', 'alunos'):
             parametro = {'horario__professor': 'professor', 'alunos': 'aluno'}.get(campo, campo)
             valor = self.request.query_params.get(parametro)
@@ -696,11 +608,14 @@ class TurmaViewSet(viewsets.ModelViewSet):
 
 
 class FrequenciaAulaViewSet(viewsets.ReadOnlyModelViewSet):
+    permission_classes = [Frequencia]
     serializer_class = FrequenciaAulaSerializer
     queryset = FrequenciaAula.objects.select_related('aula', 'aluno')
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        if self.request.professor_id:
+            queryset = queryset.filter(aula__professor_id=self.request.professor_id)
         for campo in ('aula', 'aluno'):
             valor = self.request.query_params.get(campo)
             if valor:
@@ -722,8 +637,14 @@ class AulaPaginacao(PageNumberPagination):
 
 
 class AulaViewSet(viewsets.ModelViewSet):
+    permission_classes = [Operador]
     serializer_class = AulaSerializer
     pagination_class = AulaPaginacao
+
+    def get_serializer_class(self):
+        if self.request.professor_id:
+            return AgendaProfessorSerializer
+        return super().get_serializer_class()
 
     def get_queryset(self):
         queryset = Aula.objects.select_related(
@@ -732,6 +653,8 @@ class AulaViewSet(viewsets.ModelViewSet):
             'curso',
             'horario', 'turma',
         ).prefetch_related('frequencias__aluno').all()
+        if self.request.professor_id:
+            queryset = queryset.filter(professor_id=self.request.professor_id)
 
         parametros = self.request.query_params
         professor_id = parametros.get('professor')

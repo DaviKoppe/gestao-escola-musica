@@ -6,6 +6,10 @@ __pycache__/
 
 # Virtual environment
 venv/
+.venv/
+backend/staticfiles/
+*.pem
+*.key
 
 # Environment variables
 .env

@@ -568,6 +568,17 @@ class AulaSerializer(serializers.ModelSerializer):
         return aula
 
 
+class AgendaProfessorSerializer(AulaSerializer):
+    # A agenda não expõe anotações livres da secretaria nem vínculos administrativos.
+    class Meta(AulaSerializer.Meta):
+        fields = [
+            'id', 'aluno', 'aluno_nome', 'turma', 'turma_nome', 'modalidade', 'frequencias',
+            'professor', 'professor_nome', 'curso', 'curso_nome', 'data', 'hora_inicio',
+            'hora_fim', 'dia_semana', 'tipo', 'status', 'cortesia',
+        ]
+        read_only_fields = fields
+
+
 class RecorrenciaAulaSerializer(serializers.ModelSerializer):
     aluno_nome = serializers.CharField(source='aluno.nome', read_only=True, allow_null=True)
     turma_nome = serializers.CharField(source='turma.nome', read_only=True, allow_null=True)

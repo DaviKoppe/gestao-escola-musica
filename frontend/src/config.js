@@ -1,1 +1,2 @@
-export const API_URL = import.meta.env.VITE_API_URL
+// A API é encaminhada pelo proxy da mesma origem.
+export const API_URL = "/"

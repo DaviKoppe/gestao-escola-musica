@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/sidebar"
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome"
 import {
+    faKey,
     faDollarSign,
     faUsers,
     faChartLine,
@@ -20,20 +21,26 @@ import {
     faCalendarCheck
 } from '@fortawesome/free-solid-svg-icons';
 
+import { useAuth } from "../services/auth"
+
 const itens = [
-    { titulo: "Dashboard", url: "/", icone: faChartLine },
-    { titulo: "Alunos ", url: "/alunos", icone: faUsers },
-    { titulo: "Professores", url: "/professores", icone: faChalkboardUser },
-    { titulo: "Aulas", url: "/aulas", icone: faCalendarCheck },
-    { titulo: "Cursos", url: "/cursos", icone: faGuitar },
-    { titulo: "Mensalidades", url: "/mensalidades", icone: faDollarSign },
+    { acesso: "dashboard", titulo: "Dashboard", url: "/dashboard", icone: faChartLine },
+    { acesso: "academico", titulo: "Alunos", url: "/alunos", icone: faUsers },
+    { acesso: "academico", titulo: "Professores", url: "/professores", icone: faChalkboardUser },
+    { acesso: "academico", titulo: "Aulas", url: "/aulas", icone: faCalendarCheck },
+    { acesso: "academico", titulo: "Cursos", url: "/cursos", icone: faGuitar },
+    { acesso: "financeiro", titulo: "Mensalidades", url: "/mensalidades", icone: faDollarSign },
+    { acesso: "agenda_propria", titulo: "Minha agenda", url: "/agenda", icone: faCalendarCheck },
+    { acesso: "contas", titulo: "Contas", url: "/contas", icone: faUsers },
+    { titulo: "Alterar senha", url: "/senha", icone: faKey },
 ]
 
 function AppSidebar() {
+    const { usuario } = useAuth()
     const location = useLocation()
 
     return (
-        <Sidebar variant>
+        <Sidebar>
             <SidebarHeader className="px-4 py-3">
                 <span className="text-lg font-semibold">Gestão Escola de Música</span>
             </SidebarHeader>
@@ -43,20 +50,13 @@ function AppSidebar() {
                     <SidebarGroupLabel>Navegação</SidebarGroupLabel>
                     <SidebarGroupContent>
                         <SidebarMenu>
-                            {itens.map((item) =>{
-                                const ativo =
-                                    item.url === "/"
-                                        ? location.pathname === "/"
-                                        : location.pathname.startsWith(item.url)
+                            {itens.filter(i => !i.acesso || usuario.permissoes.includes(i.acesso)).map((item) =>{
+                                const ativo = location.pathname === item.url
                                 return (
                                     <SidebarMenuItem key={item.url}>
-                                        <SidebarMenuButton asChild isActive={ativo}>
-                                            <NavLink to={item.url} className="flex items-center gap-2">
-                                                {item.icone && (
-                                                    <FontAwesomeIcon icon={item.icone} className="w-4 h-4" />
-                                                )}
-                                                <span>{item.titulo}</span>
-                                            </NavLink>
+                                        <SidebarMenuButton render={<NavLink to={item.url} />} isActive={ativo}>
+                                            <FontAwesomeIcon icon={item.icone} className="w-4 h-4" />
+                                            <span>{item.titulo}</span>
                                         </SidebarMenuButton>
                                     </SidebarMenuItem>
                                 )

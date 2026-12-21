@@ -17,8 +17,18 @@ from .models import (
 from .serializers import AulaSerializer
 
 
-class AulaAgendamentoTests(APITestCase):
+class TesteAutenticado(APITestCase):
     def setUp(self):
+        from django.contrib.auth.models import Group, User
+        from .access import GRUPOS, ADMIN
+        user = User.objects.create_user(username='operador')
+        user.groups.add(Group.objects.get(name=GRUPOS[ADMIN]))
+        self.client.force_login(user)
+
+
+class AulaAgendamentoTests(TesteAutenticado):
+    def setUp(self):
+        super().setUp()
         self.curso = Curso.objects.create(nome="Bateria")
         self.professor = Professor.objects.create(
             nome="Professor de teste",
@@ -324,8 +334,9 @@ class AulaAgendamentoTests(APITestCase):
 
 
 
-class RecorrenciaAulaTests(APITestCase):
+class RecorrenciaAulaTests(TesteAutenticado):
     def setUp(self):
+        super().setUp()
         self.curso = Curso.objects.create(nome='Bateria')
         self.professor = Professor.objects.create(nome='Professor de teste', ativo=True)
         self.professor.cursos.add(self.curso)
@@ -424,7 +435,7 @@ class RecorrenciaAulaTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
 
-class StatusMensalidadeTests(APITestCase):
+class StatusMensalidadeTests(TesteAutenticado):
     def test_mensalidade_vencida_aparece_atrasada_sem_bloquear_aluno(self):
         curso = Curso.objects.create(nome='Violão')
         aluno = Aluno.objects.create(
@@ -448,8 +459,9 @@ class StatusMensalidadeTests(APITestCase):
         self.assertTrue(aluno.ativo)
 
 
-class TurmaAulaTests(APITestCase):
+class TurmaAulaTests(TesteAutenticado):
     def setUp(self):
+        super().setUp()
         from .models import Turma
         self.curso = Curso.objects.create(nome='Violão')
         self.professor = Professor.objects.create(nome='Professor')
@@ -554,8 +566,9 @@ class TurmaAulaTests(APITestCase):
         self.assertEqual(resposta.status_code, 400)
 
 
-class FinanceiroTests(APITestCase):
+class FinanceiroTests(TesteAutenticado):
     def setUp(self):
+        super().setUp()
         from .models import ConfiguracaoFinanceira
         self.config = ConfiguracaoFinanceira.atual()
         self.curso = Curso.objects.create(nome='Piano')
@@ -755,8 +768,9 @@ class FinanceiroTests(APITestCase):
         self.assertEqual(nova.modalidade, 'turma')
 
 
-class PagamentosTests(APITestCase):
+class PagamentosTests(TesteAutenticado):
     def setUp(self):
+        super().setUp()
         from .models import Pagamento
         self.Pagamento = Pagamento
         self.curso = Curso.objects.create(nome='Guitarra')

@@ -4,6 +4,12 @@ from django.db import transaction
 from .models import Aluno, Professor, Aula, Mensalidade, Pagamento, Curso, RecorrenciaAula, Turma, FrequenciaAula, ConfiguracaoFinanceira, MultaMensalidade
 from .services import gerar_mensalidades
 
+from django.contrib.auth.models import Group, User
+
+# Contas e grupos operacionais passam exclusivamente pelas validações de contas.
+admin.site.unregister([User, Group])
+
+
 @admin.register(Aluno)
 class AlunoAdmin(admin.ModelAdmin):
     list_display = ('nome','telefone','ativo')
