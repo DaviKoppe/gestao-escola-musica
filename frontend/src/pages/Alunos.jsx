@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { Link } from "react-router-dom"
+import { Link, useSearchParams } from "react-router-dom"
 import { Historico } from "../components/Academico"
 import api from "../services/api"
 import Aluno from "../models/Aluno"
@@ -28,7 +28,8 @@ function Alunos() {
     const [idAlunoExpandido, setIdAlunoExpandido] = useState(null)
     const [pagando, setPagando] = useState(null)
     const [erro, setErro] = useState("")
-    const [modalAberto, setModalAberto] = useState(false)
+    const [params] = useSearchParams()
+    const [modalAberto, setModalAberto] = useState(params.get("acao") === "novo")
 
     const [turmas, setTurmas] = useState([])
     const [turma, setTurma] = useState(null)

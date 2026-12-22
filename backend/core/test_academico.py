@@ -64,6 +64,27 @@ class Escola:
 
 
 class AgendaTests(Escola, APITestCase):
+    def test_dashboard_separa_agenda_atual_da_competencia(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+
+        exp = aluno(self.curso, 'Teste', experimental=True)
+        aula = self.criar(aluno=exp.pk, tipo='experimental')
+        url = '/api/dashboard/'
+        self.assertEqual(self.client.get(url).json()['academico_atual']['aguardando_efetivacao'], [])
+        self.client.patch(f'/aulas/{aula.pk}/', {'status': 'realizada'})
+        self.criar(self.coletiva, data='2026-11-09')
+        with patch('django.utils.timezone.now', return_value=datetime(2026, 11, 9, 11, tzinfo=timezone.utc)):
+            self.client.force_login(self.usuario)
+            dados = self.client.get(url, {'mes': '2019-01'}).json()
+            atual = dados['academico_atual']
+            self.assertEqual(atual['aulas_hoje'], 1)
+            self.assertEqual([a['turma_nome'] for a in atual['proximas']], [self.t.nome])
+            self.assertEqual(atual['aguardando_efetivacao'], [{'id': exp.pk, 'nome': exp.nome}])
+            self.assertEqual(dados['mensalidades']['total'], 0)
+        self.docente()
+        self.assertEqual(self.client.get(url).status_code, 403)
+
     def test_filtros_academicos_invalidos(self):
         for url, campo in [('/aulas/', 'aluno'), ('/turmas/', 'curso'), (SERIES, 'turma'),
                            ('/frequencias-aulas/', 'aula'), (HORAS, 'professor'), (EXCECOES, 'professor'),

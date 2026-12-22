@@ -1,9 +1,9 @@
 import { useState } from "react"
-import { Link } from "react-router-dom"
+import { Link, useSearchParams } from "react-router-dom"
 import { useAuth } from "../services/auth"
 import api from "../services/api"
 import { dataBR, hoje } from "../services/financeiro"
-import { hora, useAcademico } from "../services/academico"
+import { filtroFrequenciasPendentes, hora, useAcademico } from "../services/academico"
 import { Area, Frequencias, Opcoes } from "../components/Academico"
 import Agendamento from "../components/Agendamento"
 
@@ -25,9 +25,12 @@ export default function Aulas() {
     const gestao = usuario.permissoes.includes("academico")
     const estado = useAcademico(gestao ? "aulas alunos inativos professores turmas" : "aulas alunos turmas")
     const { executar, dados } = estado
-    const [edicao, setEdicao] = useState(null)
-    const [f, setFiltros] = useState({})
-    const [diretorio, setDiretorio] = useState(false)
+    const [params] = useSearchParams()
+    const [edicao, setEdicao] = useState(gestao && params.get("acao") === "nova" ? {} : null)
+    const [f, setFiltros] = useState({ aluno: params.get("aluno"),
+        inicio: params.get("dia"), fim: params.get("dia"), pendentes: params.has("pendentes"),
+        experimentais: gestao && params.has("experimentais") })
+    const [diretorio, setDiretorio] = useState(!gestao && params.has("diretorio"))
 
     function filtro(campo) {
         return { value: f[campo] || "", onChange: e => setFiltros({ ...f, [campo]: e.target.value }) }
@@ -57,8 +60,13 @@ export default function Aulas() {
     }
     const alunos = dados ? [...dados.alunos, ...(dados.inativos || [])] : []
     const invalido = f.inicio && f.fim && f.inicio > f.fim
+    const pendente = f.pendentes && filtroFrequenciasPendentes()
     const aulas = dados?.aulas.filter(a =>
-        (!f.inicio || a.data >= f.inicio) && (!f.fim || (a.data && a.data <= f.fim))
+        (!pendente || pendente(a))
+        && (!f.experimentais || (a.tipo === "experimental" && a.status === "realizada" &&
+            dados.alunos.some(x => x.experimental && x.curso === a.curso &&
+                (x.id === a.aluno || a.frequencias.some(y => y.aluno === x.id)))))
+        && (!f.inicio || a.data >= f.inicio) && (!f.fim || (a.data && a.data <= f.fim))
         && (!f.professor || a.professor === Number(f.professor))
         && (!f.turma || a.turma === Number(f.turma))
         && (!f.status || a.status === f.status)
@@ -91,6 +99,8 @@ export default function Aulas() {
                 <button className="secundario" onClick={() => semana(1)}>Próxima semana</button>
                 <button className="secundario" onClick={() => setFiltros({})}>Limpar filtros</button>
             </div>
+            {f.pendentes && <strong>Frequências pendentes</strong>}
+            {f.experimentais && <strong>Experimentais aguardando efetivação</strong>}
             <div className="grade">
                 <label>De<input type="date" {...filtro("inicio")} /></label>
                 <label>Até<input type="date" {...filtro("fim")} /></label>

@@ -4,6 +4,14 @@ Sistema web desenvolvido para auxiliar na gestão de uma escola de música, a pa
 
 A aplicação centraliza informações de alunos e mensalidades e oferece recursos para organização e acompanhamento da rotina administrativa da escola.
 
+## Identidade por instalação
+
+Edite [frontend/src/identidade.js](frontend/src/identidade.js) para definir nome, título da aba, logotipo, cor principal e fundo da navegação. Coloque o arquivo de imagem em `frontend/public` e informe o caminho a partir da raiz, por exemplo `/marca.svg`. A marca é usada no login, menu e favicon. Escolha cores com contraste para texto branco. Refaça o build do frontend após alterar a identidade. Os grupos e identificadores técnicos permanecem iguais.
+
+## Painéis
+
+A gestão acessa `/dashboard`. Alunos ativos, aulas ainda agendadas para hoje e experimentais ativos com aula realizada no curso atual refletem a situação atual. O seletor financeiro usa a competência da cobrança. O saldo em aberto inclui atrasos. O painel do professor em `/inicio` usa somente a agenda autorizada. As pendências contam fichas de frequência de aulas iniciadas e não canceladas. Os painéis consultam os dados ao abrir, ao recuperar o foco e a cada minuto enquanto visíveis.
+
 ## Segurança e primeiro acesso
 
 Consulte [as instruções de instalação, perfis e implantação](SEGURANCA.md) antes de iniciar o sistema.

@@ -57,8 +57,31 @@ def dashboard_api(request):
         return _dashboard(request)
 
 
+def _academico_atual(agora):
+    hoje = agora.date()
+    agendadas = Aula.objects.filter(status='agendada')
+    proximas = agendadas.filter(
+        Q(data__gt=hoje) | Q(data=hoje, hora_inicio__gte=agora.time())
+    ).select_related('professor', 'aluno', 'turma', 'curso').order_by('data', 'hora_inicio', 'pk')[:5]
+    # Mesmo critério de realização e curso da efetivação, inclusive em turma.
+    realizadas = Aula.objects.filter(tipo='experimental', status='realizada', curso_id=models.OuterRef('curso_id'))
+    experimentais = Aluno.objects.filter(ativo=True, experimental=True).filter(
+        models.Exists(realizadas.filter(aluno_id=models.OuterRef('pk'))) |
+        models.Exists(realizadas.filter(frequencias__aluno_id=models.OuterRef('pk')))
+    ).order_by('nome', 'pk')
+    return {
+        'hoje': hoje, 'aulas_hoje': agendadas.filter(data=hoje).count(),
+        'proximas': [{'id': a.pk, 'data': a.data, 'hora_inicio': a.hora_inicio,
+                      'aluno_nome': a.aluno.nome if a.aluno_id else None,
+                      'turma_nome': a.turma.nome if a.turma_id else None,
+                      'curso_nome': a.curso.nome, 'professor_nome': a.professor.nome} for a in proximas],
+        'aguardando_efetivacao': list(experimentais.values('id', 'nome')),
+    }
+
+
 def _dashboard(request):
-    hoje = timezone.localdate()
+    agora = timezone.localtime()
+    hoje = agora.date()
     mes_ref = request.GET.get('mes') or hoje.isoformat()[:7]
     try:
         inicio = inicio_competencia(mes_ref)
@@ -124,12 +147,19 @@ def _dashboard(request):
 
     return JsonResponse({
         "mes": mes_ref,
+        "academico_atual": _academico_atual(agora),
+        "atrasadas": sorted([
+            {"id": m.pk, "aluno_nome": m.aluno.nome, "vencimento": m.data_vencimento,
+             "saldo": r["saldo_pendente"]}
+            for m, r in zip(registros, resumos) if r["status"] == "atrasado"
+        ], key=lambda item: item["vencimento"]),
 
         "receitas": {
             "recebido": float(total_recebido),
             "recebido_aplicado": float(recebido_aplicado),
             "excedente": float(total_excedente),
             "pendente": float(total_pendente),
+            "saldo_pendente": float(total_pendente + total_atrasado),
             "atrasado": float(total_atrasado),
             "previsto": float(total_previsto),
         },

@@ -3,7 +3,7 @@
 .financeiro .painel { min-width: 0; }
 .financeiro label { font-weight: 500; }
 .financeiro label :is(input, select) { margin-top: .3rem; font-weight: 400; }
-.acesso.financeiro button { background: #9333ea; justify-self: start; }
+.acesso.financeiro button { background: var(--marca); justify-self: start; }
 .acesso.financeiro button.neutro { background: #475569; }
 .acesso.financeiro button.positivo { background: #15803d; }
 .acesso.financeiro button.perigo { background: #b91c1c; }

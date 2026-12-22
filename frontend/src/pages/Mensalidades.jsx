@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { useSearchParams } from "react-router-dom"
 import api from "../services/api"
 import Quitacao from "../components/Quitacao"
 import DetalheMensalidade from "../components/DetalheMensalidade"
@@ -20,8 +21,9 @@ export default function Mensalidades() {
     const [carregando, setCarregando] = useState(true)
     const [versao, setVersao] = useState(0)
     const [nome, setNome] = useState("")
-    const [mes, setMes] = useState("")
-    const [status, setStatus] = useState("")
+    const [params] = useSearchParams()
+    const [mes, setMes] = useState(params.get("mes") || "")
+    const [status, setStatus] = useState(params.get("status") || "")
     const [modalidade, setModalidade] = useState("")
 
     useEffect(() => {
@@ -45,7 +47,7 @@ export default function Mensalidades() {
 
     const selecionada = lista.find(m => m.id === id)
     const filtradas = lista.filter(m => m.aluno_nome.toLowerCase().includes(nome.trim().toLowerCase())
-        && (!mes || mes === m.mes_referencia) && (!status || status === m.status)
+        && (!mes || mes === m.mes_referencia) && (status === "abertas" ? m.status !== "pago" : !status || status === m.status)
         && (!modalidade || modalidade === m.modalidade))
 
     return <main className="w-full px-6 py-10 text-left">
@@ -70,6 +72,7 @@ export default function Mensalidades() {
                             <label>Competência<input type="month" value={mes} onChange={e => setMes(e.target.value)} /></label>
                             <label>Situação<select value={status} onChange={e => setStatus(e.target.value)}>
                                 <option value="">Todas</option>
+                                <option value="abertas">Em aberto</option>
                                 {Object.entries(situacoes).map(([chave, texto]) => <option key={chave} value={chave}>{texto}</option>)}
                             </select></label>
                             <label>Modalidade<select value={modalidade} onChange={e => setModalidade(e.target.value)}>

@@ -1,6 +1,7 @@
 import { useState } from "react"
 import api, { mensagemErro } from "../services/api"
 import { useAuth } from "../services/auth"
+import Marca from "../components/Marca"
 import "./acesso.css"
 
 export default function Acesso() {
@@ -31,7 +32,7 @@ export default function Acesso() {
 
     return <main className="acesso grid min-h-[85svh] place-items-center p-4">
         <form className="painel w-full max-w-sm" onSubmit={enviar}>
-            <p className="font-bold tracking-widest text-blue-700">AIDEAL</p>
+            <Marca />
             <h2>{usuario ? "Alterar senha" : "Acesso à escola"}</h2>
             {usuario
                 ? <label>Senha atual<input required name="senha_atual" type="password" autoComplete="current-password" /></label>

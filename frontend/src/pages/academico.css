@@ -4,7 +4,7 @@
 .academico .painel { min-width:0; }
 .academico label { font-size:.9rem; font-weight:500; }
 .academico label :is(select,input:not([type=checkbox])) { margin-top:.25rem; font-weight:400; }
-.acesso.academico button { background:#9333ea; justify-self:start; font-size:.9rem; }
+.acesso.academico button { background:var(--marca); justify-self:start; font-size:.9rem; }
 .acesso.academico button.secundario { background:#475569; }
 .acesso.academico button.perigo { background:#b91c1c; }
 .academico a { color:#7e22ce; text-decoration:underline; }

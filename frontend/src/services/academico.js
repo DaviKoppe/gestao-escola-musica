@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import api from "./api"
+import { hoje } from "./financeiro"
+
+export function horarioAtual() {
+    return new Date().toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour12: false })
+}
+
+export function filtroFrequenciasPendentes() {
+    const dia = hoje()
+    const horaLocal = horarioAtual()
+    return aula => aula.status !== "cancelada" && aula.data &&
+        (aula.data < dia || (aula.data === dia && aula.hora_inicio && aula.hora_inicio <= horaLocal)) &&
+        aula.frequencias.some(f => f.status === "pendente")
+}
 
 const rotas = {
     alunos: "/api/alunos/", inativos: "/api/alunos/?ativo=false", cursos: "/api/cursos/",

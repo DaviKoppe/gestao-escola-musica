@@ -15,9 +15,9 @@ function Layout() {
             <AppSidebar />
 
             <SidebarInset className="min-w-0">
-                <header className="flex h-14 shrink-0 items-center gap-2 border-b bg-[#0F172A] px-4">
-                    <SidebarTrigger className="text-white hover:bg-slate-800 hover:text-white" />
-                    <span className="ml-auto truncate text-sm text-white">{usuario.nome || usuario.username} ? {usuario.perfil}</span>
+                <header className="flex h-14 shrink-0 items-center gap-2 border-b bg-sidebar px-4">
+                    <SidebarTrigger aria-label="Alternar menu" className="text-white hover:bg-slate-800 hover:text-white" />
+                    <span className="ml-auto min-w-0 truncate text-sm text-white">{usuario.nome || usuario.username} · {usuario.perfil}</span>
                     <button onClick={sair} className="cursor-pointer rounded border border-slate-500 px-3 py-1 text-sm text-white">Sair</button>
                 </header>
 

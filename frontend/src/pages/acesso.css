@@ -3,7 +3,7 @@
 .acesso h2 { color: #0f172a; margin: 0; font-size: 1.3rem; }
 .acesso input, .acesso select { background: white; color: #0f172a; padding: .45rem; border: 1px solid #94a3b8; border-radius: 6px; max-width: 100%; }
 .acesso input:not([type=checkbox]), .acesso select { width: 100%; display: block; }
-.acesso button { cursor: pointer; padding: .5rem .8rem; background: #1e40af; color: white; border-radius: 6px; }
+.acesso button { cursor: pointer; padding: .5rem .8rem; background: var(--marca); color: white; border-radius: 6px; }
 .acesso button:disabled { opacity: .55; cursor: default; }
 .acesso button.secundario { background: #475569; }
 .acesso [role=alert] { color: #991b1b; }

@@ -22,12 +22,13 @@ function Rotas() {
         <Route path="*" element={<Navigate to="/login" replace />} />
     </Routes>
     const pode = nome => usuario.permissoes.includes(nome)
-    const inicio = pode("dashboard") ? "/dashboard" : "/agenda"
+    const inicio = pode("dashboard") ? "/dashboard" : "/inicio"
     return <Routes>
         <Route element={<Layout key={usuario.id + usuario.perfil + usuario.professor} />}>
             <Route path="/senha" element={<Acesso />} />
             {pode("contas") && <Route path="/contas" element={<Contas />} />}
             {(pode("academico") || pode("agenda_propria")) && <Route path="/disponibilidade" element={<Disponibilidade />} />}
+            {pode("agenda_propria") && <Route path="/inicio" element={<Dashboard />} />}
             {pode("agenda_propria") && <Route path="/agenda" element={<Agenda />} />}
             {pode("dashboard") && <Route path="/dashboard" element={<Dashboard />} />}
             {pode("financeiro") && <Route path="/mensalidades" element={<Mensalidades />} />}
