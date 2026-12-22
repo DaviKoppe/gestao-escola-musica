@@ -541,12 +541,17 @@ class AulaSerializer(serializers.ModelSerializer):
 
 
 class AgendaProfessorSerializer(AulaSerializer):
+    recorrente = serializers.SerializerMethodField()
+
+    def get_recorrente(self, obj):
+        return obj.recorrencia_id is not None
+
     # A agenda não expõe anotações livres da secretaria nem vínculos administrativos.
     class Meta(AulaSerializer.Meta):
         fields = [
             'id', 'aluno', 'aluno_nome', 'turma', 'turma_nome', 'modalidade', 'frequencias',
             'professor', 'professor_nome', 'curso', 'curso_nome', 'data', 'hora_inicio',
-            'hora_fim', 'dia_semana', 'tipo', 'status', 'cortesia',
+            'hora_fim', 'dia_semana', 'tipo', 'status', 'cortesia', 'recorrente',
         ]
         read_only_fields = fields
 

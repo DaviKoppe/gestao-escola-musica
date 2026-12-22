@@ -64,6 +64,65 @@ class Escola:
 
 
 class AgendaTests(Escola, APITestCase):
+    def test_serie_separada_nao_gera_nem_associa_aula_avulsa(self):
+        inicial = self.criar(self.coletiva)
+        serie = self.recorrencia(aluno=None, turma=self.t.pk)
+        self.assertFalse(serie.aulas.exists())
+        self.docente()
+        self.assertEqual([a['id'] for a in self.client.get('/aulas/').data], [inicial.pk])
+        self.client.force_login(self.usuario)
+        previa = self.client.get(PREVIA, MES).data
+        self.assertFalse(previa['pode_gerar'])
+        self.assertEqual(previa['conflitos'][0]['data'], '2026-11-02')
+        self.assertEqual(self.client.post(GERAR, MES).status_code, 400)
+        self.assertEqual(Aula.objects.count(), 1)
+
+    def test_serie_integrada_coletiva_e_visibilidade_docente(self):
+        inicial = self.criar(self.coletiva, repeticao={'data_inicio': '2026-11-02'})
+        self.assertEqual(inicial.data_original, inicial.data)
+        self.assertEqual(inicial.frequencias.count(), 2)
+        self.assertEqual(self.client.get(PREVIA, MES).data['aulas_previstas'], 4)
+        self.assertEqual(self.client.post(GERAR, MES).data['aulas_criadas'], 4)
+        self.assertEqual(self.client.post(GERAR, MES).data['aulas_criadas'], 0)
+        self.assertEqual(Aula.objects.filter(cortesia=True).count(), 1)
+        self.docente()
+        aulas = self.client.get('/aulas/').data
+        self.assertEqual(len(aulas), 5)
+        self.assertTrue(all(a['recorrente'] and len(a['frequencias']) == 2 for a in aulas))
+        self.assertEqual(self.client.post(f'/aulas/{inicial.pk}/recorrencia/', {}).status_code, 403)
+
+    def test_vinculo_explicito_recupera_serie_e_preserva_identidade(self):
+        aula = self.criar(self.coletiva)
+        frequencias = list(aula.frequencias.values_list('id', flat=True))
+        serie = self.recorrencia(aluno=None, turma=self.t.pk)
+        url = f'/aulas/{aula.pk}/recorrencia/'
+        self.assertEqual(self.client.post(url, {'serie': serie.pk}, format='json').status_code, 200)
+        self.assertEqual(self.client.post(url, {'serie': serie.pk}, format='json').status_code, 400)
+        self.assertEqual(self.client.patch(f'/aulas/{aula.pk}/', {'data': '2026-12-07'}).status_code, 200)
+        self.assertEqual(self.client.post(GERAR, MES).data['aulas_criadas'], 4)
+        aula.refresh_from_db()
+        self.assertEqual(aula.data_original, date(2026, 11, 2))
+        self.assertEqual(list(aula.frequencias.values_list('id', flat=True)), frequencias)
+        self.assertEqual(serie.aulas.count(), 5)
+
+    def test_serie_invalida_reverte_aula_e_frequencias(self):
+        for dados in ({'data_inicio': '2026-11-03'}, {'serie': 9999}, {}):
+            resposta = self.client.post('/aulas/', dict(self.dados, repeticao=dados), format='json')
+            self.assertEqual(resposta.status_code, 400)
+            self.assertFalse(Aula.objects.exists())
+            self.assertFalse(RecorrenciaAula.objects.exists())
+        self.recorrencia()
+        dados = dict(self.dados, repeticao={'data_inicio': '2026-11-02'})
+        self.assertEqual(self.client.post('/aulas/', dados, format='json').status_code, 400)
+        self.assertFalse(Aula.objects.exists())
+
+    def test_serie_vinculada_na_quinta_data(self):
+        aula = self.criar(data='2026-11-30')
+        r = self.client.post(f'/aulas/{aula.pk}/recorrencia/', {'data_inicio': '2026-11-01'}, format='json')
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.data['cortesia'])
+        self.assertEqual(self.client.post(GERAR, MES).data['aulas_criadas'], 4)
+
     def test_dashboard_separa_agenda_atual_da_competencia(self):
         from datetime import datetime, timezone
         from unittest.mock import patch

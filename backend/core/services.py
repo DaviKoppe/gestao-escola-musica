@@ -142,6 +142,55 @@ def gerar_mensalidades(mes_referencia=None, *, selecionados=None):
     return {**resultado, 'mensalidades_criadas': len(criadas), 'mensalidades_ids': criadas}
 
 
+def datas_da_serie(serie, ano, mes):
+    dia = academico.DIAS.index(serie.horario.dia_semana)
+    datas = (date(ano, mes, n) for n in range(1, monthrange(ano, mes)[1] + 1))
+    return [d for d in datas if d.weekday() == dia and serie.data_inicio <= d <= (serie.data_fim or date.max)]
+
+
+@academico.agenda()
+def vincular_serie(aula, dados):
+    """Atribuição inicial explícita, sob o mesmo lock usado pela geração mensal."""
+    from rest_framework.exceptions import ValidationError as Erro
+    from .serializers import RecorrenciaAulaSerializer
+
+    if aula.recorrencia_id or aula.status != 'agendada' or aula.tipo != 'regular':
+        raise Erro('Escolha uma aula regular avulsa agendada.')
+    h = aula.horario
+    if not h or not aula.data or h.horario != aula.hora_inicio or h.professor_id != aula.professor_id:
+        raise Erro('É necessário um horário semanal correspondente à aula.')
+    if (aula.aluno or aula.turma).curso_id != aula.curso_id:
+        raise Erro('O curso atual não corresponde à aula.')
+    if not isinstance(dados, dict):
+        raise Erro('Informe a vigência da série.')
+    if 'serie' in dados:
+        from rest_framework.serializers import IntegerField
+        pk = IntegerField(min_value=1, max_value=2**63-1).run_validation(dados['serie'])
+        serie = RecorrenciaAula.objects.filter(pk=pk, ativo=True, horario=h,
+                                               aluno=aula.aluno, turma=aula.turma).first()
+        if not serie or serie.aulas.filter(models.Q(data_original=None) | models.Q(data_original=aula.data)).exists():
+            raise Erro('Série incompatível, origem em revisão ou ocorrência já vinculada.')
+        validador = RecorrenciaAulaSerializer(serie, data={}, partial=True)
+        validador.is_valid(raise_exception=True)
+    else:
+        validador = RecorrenciaAulaSerializer(data={
+            'aluno': aula.aluno_id, 'turma': aula.turma_id, 'horario': h.pk,
+            'data_inicio': dados.get('data_inicio'), 'data_fim': dados.get('data_fim'), 'ativo': True,
+        })
+        validador.is_valid(raise_exception=True)
+        serie = validador.save()
+    datas = datas_da_serie(serie, aula.data.year, aula.data.month)
+    if aula.data not in datas:
+        raise Erro('A aula deve coincidir com o dia semanal e estar dentro da vigência.')
+    # O modelo impede mudanças de origem em save(). Esta transição só aceita
+    # uma aula ainda sem origem e mantém as frequências e o identificador.
+    vinculada = Aula.objects.filter(pk=aula.pk, recorrencia=None, data_original=None).update(
+        recorrencia=serie, data_original=aula.data, cortesia=datas.index(aula.data) == 4)
+    if not vinculada:
+        raise Erro('Esta aula já possui origem.')
+    aula.refresh_from_db()
+
+
 @academico.agenda()
 def gerar_aulas_recorrentes(mes_referencia, *, previa=False):
     """Gera as ocorrências semanais de um mês, sem duplicar aulas."""
@@ -179,9 +228,7 @@ def gerar_aulas_recorrentes(mes_referencia, *, previa=False):
             conflitos.append({'recorrencia': serie.pk, 'erro': 'Dia não permitido.'})
             continue
         alunos = academico.participantes(serie.aluno, serie.turma)
-        datas = [date(ano, mes, n) for n in range(1, ultimo_dia + 1)]
-        ocorrencias = [d for d in datas if d.weekday() == academico.DIAS.index(horario.dia_semana)
-                       and serie.data_inicio <= d <= (serie.data_fim or ultimo_dia_mes)]
+        ocorrencias = datas_da_serie(serie, ano, mes)
         for indice, dia in enumerate(ocorrencias):
             if dia in origens:
                 existentes += 1

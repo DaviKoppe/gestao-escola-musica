@@ -33,7 +33,7 @@ export function erroAcademico(e) {
 export const hora = h => h?.slice(0, 5) || "—"
 export const horarioTexto = h => h.dia_semana_nome + " · " + hora(h.horario)
 
-export function useAcademico(recursos) {
+export function useAcademico(recursos, atualizarAoFocar = false) {
     const [dados, setDados] = useState(null)
     const [erro, setErro] = useState("")
     const [aviso, setAviso] = useState("")
@@ -47,14 +47,25 @@ export function useAcademico(recursos) {
     }, [recursos])
 
     useEffect(() => {
-        const controller = new AbortController()
-        carregar(controller.signal).then(resultado => {
-            if (!controller.signal.aborted) setDados(resultado)
-        }).catch(e => {
-            if (!controller.signal.aborted) setErro(erroAcademico(e))
-        })
-        return () => controller.abort()
-    }, [carregar])
+        let controller
+        function consultar() {
+            if (trava.current) return
+            controller?.abort()
+            controller = new AbortController()
+            const { signal } = controller
+            carregar(signal).then(resultado => {
+                if (!signal.aborted && !trava.current) setDados(resultado)
+            }).catch(e => {
+                if (!signal.aborted) setErro(erroAcademico(e))
+            })
+        }
+        consultar()
+        if (atualizarAoFocar) window.addEventListener("focus", consultar)
+        return () => {
+            window.removeEventListener("focus", consultar)
+            controller.abort()
+        }
+    }, [carregar, atualizarAoFocar])
 
     async function atualizar() {
         setOcupado(true)
@@ -90,4 +101,9 @@ export function useAcademico(recursos) {
         }
     }
     return { dados, executar, atualizar, ocupado, erro, aviso, limpar: () => { setErro(""); setAviso("") } }
+}
+
+export function configuracao(campos) {
+    return campos.serie ? { serie: Number(campos.serie) } :
+        { data_inicio: campos.data_inicio, data_fim: campos.data_fim || null }
 }

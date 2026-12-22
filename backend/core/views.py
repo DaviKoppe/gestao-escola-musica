@@ -9,7 +9,7 @@ from django.db.models import Count, Q
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status, viewsets
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import action, api_view, permission_classes
 from . import academico
 from .access import Disponibilidade, Operador, Frequencia, Configuracao
 from rest_framework.response import Response
@@ -17,7 +17,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework import serializers as drf_serializers
 from rest_framework.exceptions import APIException, ValidationError
 from .services import (
-    gerar_aulas_recorrentes, gerar_mensalidades, efetivar_aluno, prever_mensalidades,
+    vincular_serie, gerar_aulas_recorrentes, gerar_mensalidades, efetivar_aluno, prever_mensalidades,
     GeracaoBloqueada, inicio_competencia,
 )
 from django.db import connection, transaction, models
@@ -836,6 +836,18 @@ class AulaViewSet(AgendaViewSet):
     permission_classes = [Operador]
     serializer_class = AulaSerializer
     pagination_class = AulaPaginacao
+
+    def perform_create(self, serializer):
+        aula = serializer.save()
+        if 'repeticao' in self.request.data:
+            vincular_serie(aula, self.request.data['repeticao'])
+
+    @action(detail=True, methods=['post'], url_path='recorrencia')
+    @academico.agenda()
+    def configurar_recorrencia(self, request, pk=None):
+        aula = self.get_object()
+        vincular_serie(aula, request.data)
+        return Response(self.get_serializer(aula).data)
 
     def get_serializer_class(self):
         if self.request.professor_id:

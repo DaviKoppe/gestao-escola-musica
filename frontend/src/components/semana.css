@@ -1,0 +1,26 @@
+.academico .semana { padding: .8rem; }
+.semana .rolagem { overflow: auto; max-height: 72vh; border: 1px solid #cbd5e1; border-radius: .6rem; }
+.semana .calendario { display:grid; grid-template-columns: 3.6rem repeat(6,minmax(8.4rem,1fr)); font-size:.78rem; }
+.semana .rotulo { position:sticky; top:0; z-index:2; background:#fff; font-weight:600; padding:.6rem .2rem; text-align:center; border-bottom:1px solid #cbd5e1; }
+.semana .rotulo.agora { background:var(--marca); color:white; }
+.semana .eixo, .semana .canto { position:sticky; left:0; background:white; z-index:1; }
+.semana .canto { z-index:3; }
+.semana .eixo span { position:absolute; left:.4rem; font-variant-numeric:tabular-nums; }
+.semana .dia { position:relative; border-left:1px solid #dce2ea; background:repeating-linear-gradient(#cbd5e1 0 1px,#f1f5f9 1px calc(var(--linha)/2),#e2e8f0 calc(var(--linha)/2) calc(var(--linha)/2 + 1px),#f1f5f9 calc(var(--linha)/2 + 1px) var(--linha)); }
+.semana .individual { --tom:#1e40af; --fundo:#dbeafe; }
+.semana .experimental { --tom:#92400e; --fundo:#fef3c7; }
+.semana .coletiva { --tom:#6b21a8; --fundo:#f3e8ff; }
+.semana .livre { --tom:#166534; --fundo:#dcfce7; }
+.semana .legenda span, .academico .semana button.bloco { color:var(--tom,#475569); background:var(--fundo,#f1f5f9); font-size:.76rem; padding:.25rem .4rem; border-radius:.35rem; }
+.academico .semana button.bloco { position:absolute; text-align:left; display:flex; flex-direction:column; line-height:1.25; border:1px solid white; border-left:4px solid var(--tom); overflow:auto; font-variant-numeric:tabular-nums; }
+.academico .semana button.bloco:disabled { opacity:1; cursor:default; }
+.academico .semana button.livre { border:1px dashed var(--tom); }
+.academico .semana button.cancelada { --tom:#991b1b; --fundo:#fee2e2; }
+.semana .cancelada strong { text-decoration:line-through; }
+.semana button:focus-visible { outline:3px solid var(--marca); outline-offset:-3px; }
+.academico dialog.detalhes { width:min(43rem,96vw); max-height:92dvh; padding:0; background:white; color:#334155; border:0; border-radius:1rem; margin:auto; overflow:auto; }
+.detalhes::backdrop { background:#0f172a99; }
+.academico .detalhes .painel { border:none; }
+.detalhes header { position:sticky; top:0; background:white; z-index:2; padding:.8rem 1rem; display:flex; justify-content:space-between; align-items:center; gap:.5rem; border-bottom:1px solid #e2e8f0; }
+.detalhes .retorno { padding:.7rem 1rem; background:#f1f5f9; position:sticky; top:3.8rem; z-index:1; }
+@media (max-width:600px) { .academico .semana { padding:.3rem; } .semana .legenda { padding:.4rem; } }

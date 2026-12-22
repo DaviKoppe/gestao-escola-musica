@@ -22,14 +22,24 @@ A migration cria as frequências individuais ausentes como pendentes, exceto qua
 
 - **Alunos** permite consultar inativos e abrir o histórico de aulas, frequências e cobranças. Ao cadastrar, selecione o curso e uma turma ativa para iniciar na modalidade coletiva. Para alunos existentes, use **Turmas** para alterar vínculos. A modalidade acompanha as turmas ativas.
 - Em **Turmas**, selecione curso, professor e horário semanal. A opção **Aulas e frequências** conserva os participantes registrados em cada data.
-- **Aulas** abre com todas as datas. Use os botões de semana ou informe um intervalo. Na remarcação, o servidor consulta vagas para os participantes originais. O domingo permanece indisponível.
+- **Aulas** abre na grade semanal do professor selecionado ou na lista em telas pequenas. Use a data para navegar até uma semana. Na lista, limpe os filtros para consultar todas as datas. As vagas são consultadas para a duração escolhida e verificadas novamente ao agendar. Na remarcação, o servidor consulta vagas para os participantes originais. O domingo permanece indisponível.
 - Em **Recorrências**, cadastre a série individual ou coletiva, consulte a prévia e confira as novas datas e cortesias. A geração é global por competência. Encerre séries com histórico para interromper a geração.
 - Em **Minha agenda**, o professor consulta seus alunos, turmas e horários e registra frequências. A gestão controla a situação da aula e a efetivação.
+
+### Da primeira aula à geração
+
+Na grade, escolha uma vaga semanal para aula regular e marque **Aula recorrente**. Confirme a vigência. A primeira aula fica agendada e vinculada à série. As demais datas são apenas previsões até a confirmação da geração mensal, que abrange todas as séries elegíveis da escola.
+
+Para uma aula avulsa já agendada, abra os detalhes e escolha **Configurar recorrência semanal**. Se houver uma série ativa correspondente ao aluno ou turma, horário e data, confirme o vínculo com ela. Criar uma série separadamente não associa automaticamente aulas avulsas. Sem o vínculo, a primeira data coincidente pode bloquear a geração do mês por conflito.
+
+Na prévia, confira os conflitos e a quantidade de ocorrências previstas. Confirme a geração e abra a semana correspondente na agenda. Remarcar uma aula preserva sua data original e a classificação de cortesia. Encerrar ou ajustar o fim de uma série mantém as aulas já gravadas.
 
 ## Contrato da API
 
 | Operação | Requisição |
 | --- | --- |
+| Primeira aula recorrente | POST `/aulas/` aceita o objeto opcional `repeticao` com `data_inicio` e `data_fim` opcional ou `serie` com o ID da série existente. A criação da aula e o vínculo são atômicos |
+| Vincular avulsa | POST `/aulas/{id}/recorrencia/` recebe o conteúdo de `repeticao` diretamente. Disponível à gestão para aula regular agendada em horário semanal. O professor recebe apenas o indicador `recorrente` em sua agenda |
 | Alunos inativos | GET `/api/alunos/?ativo=false` para a gestão. Por padrão, a gestão recebe ativos. O professor mantém a consulta restrita aos alunos autorizados |
 | Vagas de remarcação | GET `/api/disponibilidade-professor/?professor=1&data=2026-12-23&remarcacao=10` para a gestão. O ID da aula agendada identifica a reserva que será substituída e os participantes originais |
 | Horários e exceções | GET, POST, PATCH e DELETE em `/horarios-professores/` e `/excecoes-disponibilidade/`, com ID nas alterações e exclusões |

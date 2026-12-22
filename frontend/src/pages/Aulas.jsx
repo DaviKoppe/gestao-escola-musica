@@ -4,7 +4,9 @@ import { useAuth } from "../services/auth"
 import api from "../services/api"
 import { dataBR, hoje } from "../services/financeiro"
 import { filtroFrequenciasPendentes, hora, useAcademico } from "../services/academico"
-import { Area, Frequencias, Opcoes } from "../components/Academico"
+import { Area, Opcoes } from "../components/Academico"
+import Semana from "../components/Semana"
+import DetalhesAula from "../components/DetalhesAula"
 import Agendamento from "../components/Agendamento"
 
 const situacoes = {
@@ -20,26 +22,60 @@ function deslocar(data, dias) {
     return dia.toISOString().slice(0, 10)
 }
 
+function segunda(data) {
+    const dia = new Date(data + "T12:00:00Z").getUTCDay()
+    return deslocar(data, -((dia + 6) % 7))
+}
+
 export default function Aulas() {
     const { usuario } = useAuth()
     const gestao = usuario.permissoes.includes("academico")
-    const estado = useAcademico(gestao ? "aulas alunos inativos professores turmas" : "aulas alunos turmas")
+    const estado = useAcademico(gestao ? "aulas alunos inativos professores turmas series" : "aulas alunos turmas", true)
     const { executar, dados } = estado
     const [params] = useSearchParams()
+    const mes = /^\d{4}-(0[1-9]|1[012])$/.test(params.get("mes")) ? params.get("mes") : ""
+    const [grade, setGrade] = useState(() => !mes && !params.has("pendentes") && !params.has("experimentais")
+        && !params.has("dia") && !window.matchMedia("(max-width: 680px)").matches)
+    const [inicio, setInicio] = useState(segunda(hoje()))
+    const [selecionada, setSelecionada] = useState(null)
+    const [sugestao, setSugestao] = useState(null)
     const [edicao, setEdicao] = useState(gestao && params.get("acao") === "nova" ? {} : null)
     const [f, setFiltros] = useState({ aluno: params.get("aluno"),
-        inicio: params.get("dia"), fim: params.get("dia"), pendentes: params.has("pendentes"),
+        inicio: mes ? mes + "-01" : params.get("dia"),
+        fim: mes ? new Date(Date.UTC(Number(mes.slice(0, 4)), Number(mes.slice(5)), 0)).toISOString().slice(0, 10) : params.get("dia"),
+        pendentes: params.has("pendentes"),
         experimentais: gestao && params.has("experimentais") })
     const [diretorio, setDiretorio] = useState(!gestao && params.has("diretorio"))
 
     function filtro(campo) {
         return { value: f[campo] || "", onChange: e => setFiltros({ ...f, [campo]: e.target.value }) }
     }
+    const datas = Array.from({ length: 6 }, (_, i) => deslocar(inicio, i))
     function semana(passo) {
-        const base = passo && f.inicio ? f.inicio : hoje()
-        const dia = new Date(base + "T12:00:00Z").getUTCDay()
-        const inicio = deslocar(base, passo * 7 - ((dia + 6) % 7))
-        setFiltros({ ...f, inicio, fim: deslocar(inicio, 6) })
+        const base = grade ? inicio : segunda(f.inicio || hoje())
+        const nova = passo ? deslocar(base, passo * 7) : segunda(hoje())
+        setInicio(nova)
+        setFiltros({ ...f, inicio: nova, fim: deslocar(nova, 5) })
+    }
+    function abrir(aula) {
+        estado.limpar()
+        setSelecionada(aula.id)
+    }
+    function iniciar(aula, vaga) {
+        estado.limpar()
+        setSelecionada(null)
+        setSugestao(vaga)
+        setEdicao(aula)
+        window.scrollTo(0, 0)
+    }
+    function finalizar(resposta) {
+        setEdicao(null)
+        setSugestao(null)
+        if (!resposta) return
+        const aula = resposta.data
+        setInicio(segunda(aula.data))
+        setFiltros({ professor: String(aula.professor) })
+        if (aula.recorrencia) setSelecionada(aula.id)
     }
     function alterar(a, status) {
         const cancelar = status === "cancelada"
@@ -59,25 +95,28 @@ export default function Aulas() {
         executar(() => api.patch("/frequencias-aulas/" + id + "/", { status }), "Frequência registrada.")
     }
     const alunos = dados ? [...dados.alunos, ...(dados.inativos || [])] : []
-    const invalido = f.inicio && f.fim && f.inicio > f.fim
+    const professores = [...new Map([...(dados?.aulas || []).map(a => ({ id: a.professor, nome: a.professor_nome })),
+        ...(dados?.professores || [])].map(p => [p.id, p])).values()]
+    const professor = gestao ? Number(f.professor || dados?.professores[0]?.id || professores[0]?.id) : usuario.professor
+    const detalhe = dados?.aulas.find(a => a.id === selecionada)
+    const invalido = !grade && f.inicio && f.fim && f.inicio > f.fim
     const pendente = f.pendentes && filtroFrequenciasPendentes()
     const aulas = dados?.aulas.filter(a =>
         (!pendente || pendente(a))
         && (!f.experimentais || (a.tipo === "experimental" && a.status === "realizada" &&
             dados.alunos.some(x => x.experimental && x.curso === a.curso &&
                 (x.id === a.aluno || a.frequencias.some(y => y.aluno === x.id)))))
-        && (!f.inicio || a.data >= f.inicio) && (!f.fim || (a.data && a.data <= f.fim))
-        && (!f.professor || a.professor === Number(f.professor))
+        && (grade ? datas.includes(a.data) && a.professor === professor :
+            (!f.inicio || a.data >= f.inicio) && (!f.fim || (a.data && a.data <= f.fim))
+            && (!f.professor || a.professor === Number(f.professor)))
         && (!f.turma || a.turma === Number(f.turma))
         && (!f.status || a.status === f.status)
         && (!f.aluno || a.aluno === Number(f.aluno) || a.frequencias.some(x => x.aluno === Number(f.aluno))))
-    const professores = [...new Map(dados?.aulas.map(a => [a.professor, { id: a.professor, nome: a.professor_nome }])).values()]
-
     return <Area titulo={gestao ? "Aulas" : "Minha agenda"} estado={estado}>{dados && <>
-        {gestao && edicao ? <Agendamento estado={estado} atual={edicao} fechar={() => setEdicao(null)} /> :
+        {gestao && edicao ? <Agendamento estado={estado} atual={edicao} sugestao={sugestao} fechar={finalizar} /> :
             <section className="painel">
                 <div className="acoes">
-                    {gestao ? <button onClick={() => { estado.limpar(); setEdicao({}) }}>Agendar aula</button> :
+                    {gestao ? <button onClick={() => iniciar({})}>Agendar aula</button> :
                         <button onClick={() => setDiretorio(!diretorio)}>Meus alunos e turmas</button>}
                     <button className="secundario" onClick={estado.atualizar}>Atualizar agenda</button>
                     <Link to="/disponibilidade">Gerenciar disponibilidade</Link>
@@ -94,6 +133,14 @@ export default function Aulas() {
             </section>}
         <section className="painel">
             <div className="acoes">
+                <button aria-pressed={grade} className={grade ? "" : "secundario"} onClick={() => {
+                    if (!grade) setInicio(segunda(f.inicio || hoje()))
+                    setGrade(true)
+                }}>Grade semanal</button>
+                <button aria-pressed={!grade} className={!grade ? "" : "secundario"} onClick={() => {
+                    if (grade) setFiltros({ ...f, inicio, fim: datas[5], professor: String(professor || "") })
+                    setGrade(false)
+                }}>Lista</button>
                 <button className="secundario" onClick={() => semana(-1)}>Semana anterior</button>
                 <button onClick={() => semana(0)}>Esta semana</button>
                 <button className="secundario" onClick={() => semana(1)}>Próxima semana</button>
@@ -102,9 +149,13 @@ export default function Aulas() {
             {f.pendentes && <strong>Frequências pendentes</strong>}
             {f.experimentais && <strong>Experimentais aguardando efetivação</strong>}
             <div className="grade">
-                <label>De<input type="date" {...filtro("inicio")} /></label>
-                <label>Até<input type="date" {...filtro("fim")} /></label>
-                {gestao && <label>Professor<select {...filtro("professor")}><option value="">Todos</option><Opcoes lista={professores} /></select></label>}
+                {grade ? <label>Semana de {dataBR(inicio)} até {dataBR(datas[5])}
+                    <input type="date" value={inicio} onChange={e => { if (e.target.value) setInicio(segunda(e.target.value)) }} />
+                </label> : <>
+                    <label>De<input type="date" {...filtro("inicio")} /></label>
+                    <label>Até<input type="date" {...filtro("fim")} /></label>
+                </>}
+                {gestao && <label>Professor<select {...filtro("professor")} value={grade ? professor || "" : f.professor || ""}>{!grade && <option value="">Todos</option>}<Opcoes lista={professores} /></select></label>}
                 <label>Aluno<select {...filtro("aluno")}><option value="">Todos</option><Opcoes lista={alunos} /></select></label>
                 <label>Turma<select {...filtro("turma")}><option value="">Todas</option><Opcoes lista={dados.turmas} /></select></label>
                 <label>Situação<select {...filtro("status")}><option value="">Todas</option>
@@ -116,35 +167,19 @@ export default function Aulas() {
                     <p>{Object.entries(situacoes).map(([id, [nome]]) =>
                         nome + " · " + aulas.filter(a => a.status === id).length).join("   /   ")}</p>}
         </section>
-        {!invalido && aulas.map((a, i) => <article key={a.id} className="painel">
-            {(!i || aulas[i - 1].data !== a.data) && <h2>{a.data ? new Date(a.data + "T12:00:00").toLocaleDateString("pt-BR",
-                { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : "Sem data"}</h2>}
+        {grade && !edicao && <Semana datas={datas} professor={professor} aulas={aulas} dados={dados}
+            abrir={abrir} agendar={gestao ? vaga => iniciar({}, vaga) : null} />}
+        {!grade && !invalido && aulas.map(a => <article className="painel" key={a.id}>
             <div className="acoes">
-                <strong>{hora(a.hora_inicio)} – {hora(a.hora_fim)} · #{a.id} · {a.turma_nome || a.aluno_nome}</strong>
+                <strong>{a.data && dataBR(a.data)} · {hora(a.hora_inicio)} – {hora(a.hora_fim)} · {a.turma_nome || a.aluno_nome}</strong>
                 <span className={"rounded-full text-xs px-3 py-1 " + situacoes[a.status][1]}>{situacoes[a.status][0]}</span>
-                {a.cortesia && <strong className="text-purple-700">Cortesia</strong>}
-                {a.data_original && a.data_original !== a.data && <span>Original em {dataBR(a.data_original)}</span>}
+                {(a.recorrencia || a.recorrente) && <span>Recorrente</span>}
+                {a.cortesia && <strong>Cortesia</strong>}
             </div>
-            <p>{a.curso_nome} · {a.professor_nome} · {a.turma ? "Coletiva" : "Individual"} · {a.tipo === "experimental" ? "Experimental" : "Regular"}
-                {gestao && a.aluno && (a.aluno_experimental ? " · Cadastro experimental" : " · Cadastro regular")}</p>
-            {a.observacoes && <p>{a.observacoes}</p>}
-            <Frequencias aula={a} registrar={registrar} />
-            {gestao && !edicao && a.status !== "cancelada" && <div className="acoes">
-                {a.status === "agendada" && <>
-                    <button onClick={() => alterar(a, "realizada")}>Marcar realizada</button>
-                    {!a.turma && <button className="secundario" onClick={() => alterar(a, "falta")}>Registrar falta</button>}
-                    <button className="secundario" onClick={() => {
-                        estado.limpar()
-                        setEdicao(a)
-                        window.scrollTo(0, 0)
-                    }}>Remarcar</button>
-                </>}
-                {a.tipo === "experimental" && a.status === "realizada" &&
-                    dados.alunos.filter(x => x.experimental && x.curso === a.curso &&
-                        (a.aluno === x.id || a.frequencias.some(y => y.aluno === x.id))).map(x =>
-                        <button key={x.id} onClick={() => efetivar(x)}>Efetivar {x.nome}</button>)}
-                <button className="perigo" onClick={() => alterar(a, "cancelada")}>Cancelar aula</button>
-            </div>}
+            <p>{a.curso_nome} · {a.professor_nome} · {a.turma ? "Coletiva" : "Individual"} · {a.tipo}</p>
+            <button onClick={() => abrir(a)}>Detalhes e frequência</button>
         </article>)}
+        {detalhe && <DetalhesAula aula={detalhe} estado={estado} gestao={gestao}
+            fechar={() => setSelecionada(null)} remarcar={iniciar} alterar={alterar} registrar={registrar} efetivar={efetivar} />}
     </>}</Area>
 }
