@@ -1,128 +1,101 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState } from "react"
 import api from "../services/api"
 import Quitacao from "../components/Quitacao"
-import { competenciaAtual, mensagemFinanceira } from "../services/financeiro"
+import DetalheMensalidade from "../components/DetalheMensalidade"
+import { Auditoria, Configuracao, Geracao } from "../components/PainelFinanceiro"
+import { dataBR, mensagemFinanceira, reais } from "../services/financeiro"
+import "./financeiro.css"
 
-const botaoSucesso =
-    "px-3 py-1.5 rounded-md bg-green-500 text-white text-sm font-medium hover:bg-green-600 transition-colors";
-const estilosPorStatus = {
-    pago: "bg-green-100 text-green-700",
-    pendente: "bg-amber-100 text-amber-700",
-    atrasado: "bg-red-100 text-red-700",
-};
+const abas = ["Mensalidades", "Geração mensal", "Auditoria", "Configurações"]
+const situacoes = { pendente: "Pendente", pago: "Paga", atrasado: "Atrasada" }
+const estilos = { pago: "bg-green-100 text-green-700", pendente: "bg-amber-100 text-amber-700", atrasado: "bg-red-100 text-red-700" }
+const modalidades = { individual: "Individual", turma: "Coletiva" }
 
-const textoPorStatus = {
-    pago: "Pago",
-    pendente: "Pendente",
-    atrasado: "Atrasado",
-};
-
-function Mensalidades() {
-    const [mensalidades, setMensalidades] = useState([]);
-    const [aviso, setAviso] = useState("")
-    const [mensalidadeSelecionada, setMensalidadeSelecionada] = useState(null);
-    const [filtro, setFiltro] = useState("todas");
-
-    const mensalidadesFiltradas = mensalidades.filter((mensalidade) => {
-        if (filtro === "todas") {
-            return true;
-        }
-
-        return mensalidade.status === filtro;
-    });
+export default function Mensalidades() {
+    const [lista, setLista] = useState([])
+    const [aba, setAba] = useState(abas[0])
+    const [id, setId] = useState(null)
+    const [pagando, setPagando] = useState(null)
+    const [erro, setErro] = useState("")
+    const [carregando, setCarregando] = useState(true)
+    const [versao, setVersao] = useState(0)
+    const [nome, setNome] = useState("")
+    const [mes, setMes] = useState("")
+    const [status, setStatus] = useState("")
+    const [modalidade, setModalidade] = useState("")
 
     useEffect(() => {
-        api.get("/api/mensalidades/")
-            .then(({ data }) => setMensalidades(data))
-            .catch(error => setAviso(mensagemFinanceira(error)))
-    }, [])
+        const controller = new AbortController()
+        api.get("/api/mensalidades/", { signal: controller.signal })
+            .then(r => setLista(r.data))
+            .catch(e => { if (!controller.signal.aborted) setErro(mensagemFinanceira(e)) })
+            .finally(() => { if (!controller.signal.aborted) setCarregando(false) })
+        return () => controller.abort()
+    }, [versao])
 
-    async function conferir() {
-        try {
-            const { data } = await api.get("/api/mensalidades/previa/", { params: { mes: competenciaAtual() } })
-            setAviso(data.pode_gerar ? "Nenhum impedimento cadastral nesta competência." :
-                data.impedimentos.map(i => `${i.nome} (#${i.aluno}) — ${i.motivo}`).join("\n"))
-        } catch (error) {
-            setAviso(mensagemFinanceira(error))
-        }
+    function recarregar() {
+        setErro("")
+        setCarregando(true)
+        setVersao(v => v + 1)
     }
 
-    function classeFiltro(valor) {
-        const ativo = filtro === valor;
-        return ativo
-            ? "px-3 py-1.5 rounded-md bg-purple-500 text-white text-sm font-medium transition-colors"
-            : "px-3 py-1.5 rounded-md bg-white border border-gray-300 text-gray-600 text-sm font-medium hover:bg-gray-100 transition-colors";
+    function atualizar(atual) {
+        setLista(itens => itens.map(m => m.id === atual.id ? atual : m))
     }
 
-    return (
-        <div className="w-full px-6 py-10 text-left">
-            <div className="mb-8">
-                <h1 className="text-3xl font-semibold text-white">Mensalidades</h1>
-                <p className="text-gray-400 mt-1">Acompanhe e registre os pagamentos dos alunos.</p>
-            </div>
+    const selecionada = lista.find(m => m.id === id)
+    const filtradas = lista.filter(m => m.aluno_nome.toLowerCase().includes(nome.trim().toLowerCase())
+        && (!mes || mes === m.mes_referencia) && (!status || status === m.status)
+        && (!modalidade || modalidade === m.modalidade))
 
-            <button onClick={conferir} className="text-sm text-purple-300 mb-3">Verificar impedimentos de {competenciaAtual()}</button>
-            {aviso && <p role="status" className="whitespace-pre-line text-amber-200">{aviso}</p>}
-            <div className="flex gap-2 mb-6">
-                <button onClick={() => setFiltro("todas")} className={classeFiltro("todas")}>
-                    Todas
-                </button>
-
-                <button onClick={() => setFiltro("pendente")} className={classeFiltro("pendente")}>
-                    Pendentes
-                </button>
-
-                <button onClick={() => setFiltro("pago")} className={classeFiltro("pago")}>
-                    Pagas
-                </button>
-
-                <button onClick={() => setFiltro("atrasado")} className={classeFiltro("atrasado")}>
-                    Atrasadas
-                </button>
-            </div>
-
-            <div className="flex flex-col gap-3">
-                {mensalidadesFiltradas.map((mensalidade) => (
-                    <div key={mensalidade.id} className="bg-white border border-gray-200 rounded-lg shadow-sm p-4">
-                        <div className="flex items-center justify-between gap-4">
-                            <div>
-                                <div className="flex items-center gap-2">
-                                    <p className="font-medium text-gray-800">{mensalidade.aluno_nome}</p>
-                                    <span className={`text-xs font-medium rounded-full px-2.5 py-1 ${estilosPorStatus[mensalidade.status]}`}>
-                                        {textoPorStatus[mensalidade.status]}
-                                    </span>
-                                </div>
-
-                                <p className="text-sm text-gray-500 mt-1">
-                                    Total R$ {mensalidade.valor_total} · Saldo R$ {mensalidade.saldo_pendente} · Vencimento: {mensalidade.data_vencimento} · Ref: {mensalidade.mes_referencia}
-                                </p>
-                            </div>
-
-                            {mensalidade.status !== "pago" && (
-                                <button
-                                    onClick={() => setMensalidadeSelecionada(mensalidade)}
-                                    className={`${botaoSucesso} shrink-0`}
-                                >
-                                    Pagar
-                                </button>
-                            )}
+    return <main className="w-full px-6 py-10 text-left">
+        <h1 className="text-3xl font-semibold text-white mb-5">Financeiro</h1>
+        <nav className="flex flex-wrap gap-2 mb-5">
+            {abas.map(item => <button key={item} aria-pressed={aba === item}
+                className={"rounded-md px-3 py-2 text-sm font-medium " + (aba === item ? "bg-purple-600 text-white" : "bg-white text-gray-700")}
+                onClick={() => { setId(null); setAba(item) }}>{item}</button>)}
+        </nav>
+        <div className="acesso financeiro grid gap-3 text-sm">
+            {erro && <div role="alert" className="painel">{erro}<button onClick={recarregar}>Tentar novamente</button></div>}
+            {aba === "Configurações" && <Configuracao />}
+            {aba === "Auditoria" && <Auditoria key={id} mensalidade={id ?? ""} />}
+            {aba === "Geração mensal" && <Geracao recarregar={recarregar} />}
+            {aba === "Mensalidades" && (selecionada ?
+                <DetalheMensalidade m={selecionada} atualizar={atualizar} voltar={() => setId(null)}
+                    auditar={() => setAba("Auditoria")} pagar={pagamento => setPagando({ id, pagamento })} /> :
+                <>
+                    <section className="painel">
+                        <div className="grade">
+                            <label>Pesquisar aluno<input type="search" value={nome} onChange={e => setNome(e.target.value)} /></label>
+                            <label>Competência<input type="month" value={mes} onChange={e => setMes(e.target.value)} /></label>
+                            <label>Situação<select value={status} onChange={e => setStatus(e.target.value)}>
+                                <option value="">Todas</option>
+                                {Object.entries(situacoes).map(([chave, texto]) => <option key={chave} value={chave}>{texto}</option>)}
+                            </select></label>
+                            <label>Modalidade<select value={modalidade} onChange={e => setModalidade(e.target.value)}>
+                                <option value="">Todas</option><option value="individual">Individual</option><option value="turma">Coletiva</option>
+                            </select></label>
+                            <button className="neutro" onClick={() => { setNome(""); setMes(""); setStatus(""); setModalidade("") }}>Limpar filtros</button>
                         </div>
-                    </div>
-                ))}
-
-                {mensalidadesFiltradas.length === 0 && (
-                    <p className="text-gray-400">Nenhuma mensalidade encontrada para esse filtro.</p>
-                )}
-            </div>
-
-            {mensalidadeSelecionada && <Quitacao mensalidade={mensalidadeSelecionada}
-                fechar={() => setMensalidadeSelecionada(null)}
-                atualizar={atual => {
-                    setMensalidadeSelecionada(atual)
-                    setMensalidades(lista => lista.map(m => m.id === atual.id ? atual : m))
-                }} />}
+                        <p>{carregando ? "Carregando…" : filtradas.length + " mensalidade(s)"}</p>
+                    </section>
+                    {!carregando && filtradas.map(m => <article className="painel" key={m.id}>
+                        <div className="flex flex-wrap items-center gap-3">
+                            <div className="grow">
+                                <strong className="text-base">{m.aluno_nome}</strong>
+                                <span className={"ml-3 rounded-full px-2 py-1 text-xs " + estilos[m.status]}>{situacoes[m.status]}</span>
+                                {m.parcialmente_pago && <strong> · Pagamento parcial</strong>}
+                                {m.possui_excedente && <strong> · Excedente {reais(m.valor_excedente)}</strong>}
+                                <p className="my-1 text-gray-500">#{m.id} · {m.mes_referencia} · {modalidades[m.modalidade] || "Sem modalidade"} · Vencimento {dataBR(m.data_vencimento)}</p>
+                                <p>Total {reais(m.valor_total)} · Pago {reais(m.valor_pago)} · <strong>Saldo {reais(m.saldo_pendente)}</strong></p>
+                            </div>
+                            <button onClick={() => setId(m.id)}>Detalhes</button>
+                            {m.status !== "pago" && <button className="positivo" onClick={() => setPagando({ id: m.id })}>Pagar</button>}
+                        </div>
+                    </article>)}
+                </>)}
         </div>
-    )
+        {pagando && <Quitacao mensalidade={lista.find(m => m.id === pagando.id)} pagamento={pagando.pagamento}
+            opcoes={lista} atualizar={atualizar} fechar={() => setPagando(null)} />}
+    </main>
 }
-
-export default Mensalidades

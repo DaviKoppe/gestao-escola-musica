@@ -318,6 +318,13 @@ class IntegridadeTests(APITestCase):
             MultaMensalidade.objects.bulk_create([MultaMensalidade(mensalidade=self.m, valor=0, motivo='Teste')])
 
 
+    def test_previa_identifica_apenas_elegiveis(self):
+        aluno(self.curso, 'Experimental', experimental=True)
+        aluno(self.curso, 'Inativo', ativo=False)
+        dados = self.client.get(PREVIA).data
+        self.assertEqual(dados['alunos_elegiveis'], [{'id': self.aluno.pk, 'nome': self.aluno.nome}])
+        self.assertEqual(dados['elegiveis'], 1)
+
     def test_efetivacao_valida_repetida_e_cobranca_preexistente(self):
         exp = aluno(self.curso, experimental=True, valor_mensalidade='135.00')
         experimental_realizada(exp)

@@ -117,6 +117,7 @@ def _planejar(mes, selecionados=None, bloquear=False):
             if aluno.pk not in existentes:
                 plano.append((aluno, condicoes))
     return {
+        'alunos_elegiveis': [{'id': a.pk, 'nome': a.nome} for a in alunos],
         'mes': mes, 'elegiveis': len(alunos), 'mensalidades_ja_existentes': len(existentes),
         'impedimentos': impedimentos, 'pode_gerar': not impedimentos,
     }, plano

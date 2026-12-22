@@ -3,7 +3,7 @@ import api from "../services/api"
 import Aluno from "../models/Aluno"
 import FormularioAluno from "../components/FormularioAluno"
 import Quitacao from "../components/Quitacao"
-import { mensagemFinanceira } from "../services/financeiro"
+import { mensagemFinanceira, reais, dataBR } from "../services/financeiro"
 import Modal from "../components/Modal"
 
 const botaoPrimario =
@@ -153,7 +153,7 @@ function Alunos() {
 
             <div className="flex flex-col gap-3">
                 {alunos.map((aluno) => {
-                    const mensalidade = mensalidades.find(
+                    const cobrancas = mensalidades.filter(
                         (mensalidade) => mensalidade.aluno === aluno.id
                     )
                     return (
@@ -193,12 +193,12 @@ function Alunos() {
                                     <p>Endereço: {aluno.endereco}</p>
                                     <p>Dia do vencimento: {aluno.dia_vencimento}</p>
 
-                                    {mensalidade && (
-                                        <div className="mt-3 bg-gray-50 rounded-md p-3">
+                                    {cobrancas.map(mensalidade => (
+                                        <div key={mensalidade.id} className="mt-3 bg-gray-50 rounded-md p-3">
                                             <h3 className="font-medium text-gray-700 mb-1">Mensalidade</h3>
-                                            <p>{mensalidade.mes_referencia} · Saldo: R$ {mensalidade.saldo_pendente}</p>
+                                            <p>{mensalidade.mes_referencia} · Saldo {reais(mensalidade.saldo_pendente)}</p>
                                             <p>Status: {mensalidade.status}</p>
-                                            <p>Vencimento: {mensalidade.data_vencimento}</p>
+                                            <p>Vencimento {dataBR(mensalidade.data_vencimento)}</p>
 
                                             {mensalidade.status !== "pago" && (
                                                 <button
@@ -210,7 +210,7 @@ function Alunos() {
                                             )}
 
                                         </div>
-                                    )}
+                                    ))}
                                 </div>
                             )}
                         </div>

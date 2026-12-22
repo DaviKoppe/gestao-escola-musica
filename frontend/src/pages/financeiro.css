@@ -1,0 +1,10 @@
+.acesso.financeiro { background: transparent; overflow-wrap: anywhere; }
+.financeiro .grade { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); align-items: end; gap: .8rem; }
+.financeiro .painel { min-width: 0; }
+.financeiro label { font-weight: 500; }
+.financeiro label :is(input, select) { margin-top: .3rem; font-weight: 400; }
+.acesso.financeiro button { background: #9333ea; justify-self: start; }
+.acesso.financeiro button.neutro { background: #475569; }
+.acesso.financeiro button.positivo { background: #15803d; }
+.acesso.financeiro button.perigo { background: #b91c1c; }
+.financeiro button:hover { filter: brightness(.92); }
