@@ -64,6 +64,44 @@ class Escola:
 
 
 class AgendaTests(Escola, APITestCase):
+    def test_filtros_academicos_invalidos(self):
+        for url, campo in [('/aulas/', 'aluno'), ('/turmas/', 'curso'), (SERIES, 'turma'),
+                           ('/frequencias-aulas/', 'aula'), (HORAS, 'professor'), (EXCECOES, 'professor'),
+                           (DISP, 'remarcacao'), ('/api/alunos/', 'ativo'), ('/api/mensalidades/', 'aluno')]:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url, {campo: 'abc'}).status_code, 400)
+        consulta = {'professor': self.p.pk, 'data': '2026-11-02', 'remarcacao': ''}
+        self.assertEqual(self.client.get(DISP, consulta).status_code, 200)
+        for campo in ('data', 'data_inicio', 'data_fim'):
+            self.assertEqual(self.client.get('/aulas/', {campo: '2026-02-30'}).status_code, 400)
+
+    def test_alunos_inativos_apenas_sob_consulta_da_gestao(self):
+        antigo = aluno(self.curso, 'Antigo', ativo=False)
+        url = '/api/alunos/'
+        self.assertNotIn(antigo.pk, [a['id'] for a in self.client.get(url).data])
+        self.assertEqual([a['id'] for a in self.client.get(url, {'ativo': 'false'}).data], [antigo.pk])
+        self.docente()
+        self.assertNotIn(antigo.pk, [a['id'] for a in self.client.get(url, {'ativo': 'false'}).data])
+
+    def test_previa_detalha_datas_e_cortesia(self):
+        self.recorrencia()
+        itens = self.client.get(PREVIA, MES).data['ocorrencias']
+        self.assertEqual(len(itens), 5)
+        self.assertEqual([i['data'] for i in itens if i['cortesia']], ['2026-11-30'])
+        self.assertFalse(Aula.objects.exists())
+
+    def test_consulta_remarcacao_coletiva_preserva_participantes(self):
+        aula = self.criar(self.coletiva)
+        sexta = self.horario(self.p, dia='sex')
+        params = {'professor': self.p.pk, 'data': '2026-11-06', 'remarcacao': aula.pk}
+        self.assertEqual(self.client.get(DISP, params).data[0]['horario'], sexta.pk)
+        self.t.alunos.remove(self.a)
+        outro = self.horario(self.q, dia='sex')
+        self.criar(data=params['data'], professor=self.q.pk, horario=outro.pk)
+        self.assertEqual(self.client.get(DISP, params).data, [])
+        self.docente()
+        self.assertEqual(self.client.get(DISP, params).status_code, 403)
+
     def test_professor_inativo_apenas_com_filtro_e_historico_preservado(self):
         aula = self.criar(self.segunda)
         self.client.patch(f'/aulas/{aula.pk}/', {'status': 'realizada'})

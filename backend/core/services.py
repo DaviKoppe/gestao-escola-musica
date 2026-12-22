@@ -202,11 +202,19 @@ def gerar_aulas_recorrentes(mes_referencia, *, previa=False):
                 conflitos.append({**referencia, 'erro': serializer.errors})
             else:
                 plano.append((serializer, serie, indice == 4))
+    detalhes = {}
+    if previa:
+        detalhes['ocorrencias'] = [
+            {'recorrencia': serie.pk, 'data': serializer.validated_data['data'].isoformat(),
+             'hora_inicio': serie.horario.horario.isoformat(), 'cortesia': cortesia,
+             'nome': (serie.aluno or serie.turma).nome, 'professor': serie.horario.professor.nome}
+            for serializer, serie, cortesia in plano
+        ]
     if not previa and not conflitos:
         for serializer, serie, cortesia in plano:
             criadas.append(serializer.save(recorrencia=serie, cortesia=cortesia).pk)
     return {
-        'mes': mes_referencia, 'conflitos': conflitos, 'pode_gerar': not conflitos,
+        **detalhes, 'mes': mes_referencia, 'conflitos': conflitos, 'pode_gerar': not conflitos,
         'aulas_previstas': len(plano), 'aulas_criadas': len(criadas),
         'aulas_ja_existentes': existentes, 'aulas_ids': criadas,
     }

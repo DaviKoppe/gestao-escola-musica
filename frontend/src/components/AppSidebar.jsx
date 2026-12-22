@@ -27,6 +27,8 @@ const itens = [
     { acesso: "dashboard", titulo: "Dashboard", url: "/dashboard", icone: faChartLine },
     { acesso: "academico", titulo: "Alunos", url: "/alunos", icone: faUsers },
     { acesso: "academico", titulo: "Professores", url: "/professores", icone: faChalkboardUser },
+    { acesso: "academico", titulo: "Turmas", url: "/turmas", icone: faUsers },
+    { acesso: "academico", titulo: "Recorrências", url: "/recorrencias", icone: faCalendarCheck },
     { acesso: "academico", titulo: "Aulas", url: "/aulas", icone: faCalendarCheck },
     { titulo: "Disponibilidade", url: "/disponibilidade", icone: faCalendarCheck },
     { acesso: "academico", titulo: "Cursos", url: "/cursos", icone: faGuitar },

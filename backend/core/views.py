@@ -4,7 +4,6 @@ from django.utils import timezone
 from django.shortcuts import get_object_or_404
 from datetime import date, timedelta, datetime
 from decimal import Decimal
-from django.utils.dateparse import parse_date
 from .models import Aluno, Mensalidade, Pagamento, Professor, Curso
 from django.db.models import Count, Q
 from drf_yasg import openapi
@@ -171,7 +170,10 @@ def lista_dados(request):
     if request.method == 'GET':
         if request.professor_id:
             return Response(list(_alunos_professor(request.professor_id).values('id', 'nome')))
-        dados = Aluno.objects.filter(ativo=True)
+        ativo = request.query_params.get('ativo', 'true')
+        if ativo not in ('true', 'false'):
+            raise ValidationError({'ativo': 'Informe true ou false.'})
+        dados = Aluno.objects.filter(ativo=ativo == 'true')
         serializer = AlunoSerializer(dados, many=True)
         return Response(serializer.data)
 
@@ -386,6 +388,7 @@ def gerar_mensalidades_api(request):
 
 @api_view(['GET'])
 def lista_mensalidades(request):
+    validar_ids(request.query_params)
     dados = _mensalidades().all()
     mes = request.query_params.get('mes')
     aluno = request.query_params.get('aluno')
@@ -646,7 +649,22 @@ class PagamentoViewSet(viewsets.ModelViewSet):
         return Response(status=204)
 
 
-class AgendaViewSet(viewsets.ModelViewSet):
+def validar_ids(params):
+    for nome in ('professor', 'aluno', 'turma', 'curso', 'aula', 'remarcacao'):
+        valor = params.get(nome)
+        if valor and (not re.fullmatch(r'[0-9]{1,19}', valor) or not 0 < int(valor) < 2**63):
+            raise ValidationError({nome: 'Informe um identificador inteiro positivo válido.'})
+
+
+class FiltrosAcademicos:
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        validar_ids(request.query_params)
+        if request.query_params.get('ativo') not in (None, '', 'true', 'false'):
+            raise ValidationError({'ativo': 'Informe true ou false.'})
+
+
+class AgendaViewSet(FiltrosAcademicos, viewsets.ModelViewSet):
     @academico.agenda()
     def create(self, *args, **kwargs):
         return super().create(*args, **kwargs)
@@ -691,8 +709,6 @@ class HorarioProfessorViewSet(DisponibilidadeViewSet):
         if self.request.professor_id:
             queryset = queryset.filter(professor_id=self.request.professor_id)
         professor_id = self.request.query_params.get('professor')
-        if professor_id and not professor_id.isdecimal():
-            raise ValidationError('Professor inválido.')
         dia = self.request.query_params.get('dia_semana')
 
         if professor_id:
@@ -715,8 +731,6 @@ class ExcecaoDisponibilidadeViewSet(DisponibilidadeViewSet):
         if self.request.professor_id:
             queryset = queryset.filter(professor_id=self.request.professor_id)
         professor_id = self.request.query_params.get('professor')
-        if professor_id and not professor_id.isdecimal():
-            raise ValidationError('Professor inválido.')
         data = self.request.query_params.get('data')
         tipo = self.request.query_params.get('tipo')
 
@@ -758,7 +772,7 @@ class TurmaViewSet(AgendaViewSet):
         instance.save(update_fields=['ativo'])
 
 
-class FrequenciaAulaViewSet(viewsets.ReadOnlyModelViewSet):
+class FrequenciaAulaViewSet(FiltrosAcademicos, viewsets.ReadOnlyModelViewSet):
     permission_classes = [Frequencia]
     serializer_class = FrequenciaAulaSerializer
     queryset = FrequenciaAula.objects.select_related('aula', 'aluno')
@@ -811,7 +825,6 @@ class AulaViewSet(AgendaViewSet):
         parametros = self.request.query_params
         professor_id = parametros.get('professor')
         aluno_id = parametros.get('aluno')
-        data = parametros.get('data')
         data_inicio = parametros.get('data_inicio')
         data_fim = parametros.get('data_fim')
         status_aula = parametros.get('status')
@@ -829,31 +842,16 @@ class AulaViewSet(AgendaViewSet):
         if modalidade in ('individual', 'turma'):
             queryset = queryset.filter(turma__isnull=(modalidade == 'individual'))
 
-        if data:
-            data_validada = parse_date(data)
-            if not data_validada:
-                raise ValidationError({
-                    'data': 'Data inválida. Use o formato AAAA-MM-DD.'
-                })
-            queryset = queryset.filter(data=data_validada)
+        datas = {}
+        for chave, campo in [('data', 'data'), ('data_inicio', 'data__gte'), ('data_fim', 'data__lte')]:
+            if parametros.get(chave):
+                try:
+                    datas[campo] = drf_serializers.DateField().run_validation(parametros[chave])
+                except ValidationError as exc:
+                    raise ValidationError({chave: exc.detail})
+        queryset = queryset.filter(**datas)
 
-        if data_inicio:
-            inicio_validado = parse_date(data_inicio)
-            if not inicio_validado:
-                raise ValidationError({
-                    'data_inicio': 'Data inválida. Use o formato AAAA-MM-DD.'
-                })
-            queryset = queryset.filter(data__gte=inicio_validado)
-
-        if data_fim:
-            fim_validado = parse_date(data_fim)
-            if not fim_validado:
-                raise ValidationError({
-                    'data_fim': 'Data inválida. Use o formato AAAA-MM-DD.'
-                })
-            queryset = queryset.filter(data__lte=fim_validado)
-
-        if data_inicio and data_fim and inicio_validado > fim_validado:
+        if data_inicio and data_fim and datas['data__gte'] > datas['data__lte']:
             raise ValidationError({
                 'data_inicio': 'A data inicial não pode ser posterior à data final.'
             })
@@ -919,6 +917,10 @@ class AulaViewSet(AgendaViewSet):
 @api_view(['GET'])
 @permission_classes([Operador])
 def disponibilidade_professor(request):
+    validar_ids(request.query_params)
+    remarcacao = request.query_params.get('remarcacao')
+    if remarcacao and request.professor_id:
+        return Response({'erro': 'Remarcação restrita à gestão.'}, status=403)
     if request.professor_id and (request.query_params.get('professor') != str(request.professor_id)
                                  or request.query_params.get('aluno') or request.query_params.get('turma')):
         return Response({'erro': 'Consulte apenas sua própria disponibilidade.'}, status=403)
@@ -944,12 +946,6 @@ def disponibilidade_professor(request):
         )
 
     data_aula = drf_serializers.DateField().run_validation(data_texto)
-    if not data_aula:
-        return Response(
-            {'erro': 'Data inválida. Use AAAA-MM-DD.'},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
-
     try:
         professor = Professor.objects.get(
             pk=professor_id,
@@ -972,19 +968,19 @@ def disponibilidade_professor(request):
     else:
         aluno = None
 
-    if turma_id and not turma_id.isdecimal():
-        raise ValidationError('Turma inválida.')
     turma = get_object_or_404(Turma, pk=turma_id, ativo=True) if turma_id else None
     if turma and turma.horario.professor_id != professor.pk:
         raise ValidationError('Professor não corresponde à turma.')
     curso = (aluno or turma).curso if aluno or turma else None
     curso_id = request.query_params.get('curso')
     if curso_id:
-        if not curso_id.isdecimal():
-            raise ValidationError('Curso inválido.')
         curso = get_object_or_404(Curso, pk=curso_id)
+    atual = None
+    if remarcacao:
+        atual = get_object_or_404(Aula, pk=remarcacao, status='agendada', professor=professor)
+        aluno, turma, curso, tipo = atual.aluno, atual.turma, atual.curso, atual.tipo
     try:
-        participantes = academico.validar_vinculo(professor, curso, aluno, turma) if curso else set()
+        participantes = academico.validar_vinculo(professor, curso, aluno, turma, atual) if curso else set()
     except ValidationError:
         return Response([])
     dias = academico.DIAS
@@ -1030,11 +1026,11 @@ def disponibilidade_professor(request):
     resultado = []
     for hora_inicio, horario in sorted(candidatos.items()):
         horario_id = horario.pk if horario else None
-        if turma and horario_id != turma.horario_id:
+        if turma and not atual and horario_id != turma.horario_id:
             continue
         try:
             hora_fim = academico.validar_intervalo(professor, data_aula, hora_inicio, tipo,
-                                                   horario, participantes)
+                                                   horario, participantes, atual.pk if atual else None)
         except ValidationError:
             continue
         resultado.append({

@@ -18,13 +18,23 @@ A migration cria as frequências individuais ausentes como pendentes, exceto qua
 - A mudança de curso fica bloqueada enquanto existirem aulas agendadas incompatíveis, inclusive coletivas, ou recorrências individuais ativas. Resolva as pendências e tente de novo. O formulário pede confirmação das turmas a desvincular. As demais matrículas da turma permanecem.
 - O Admin técnico restringe aulas, frequências, turmas, professores e recorrências à consulta. O curso de um aluno existente é alterado pela API. A ação técnica de efetivação exige a mesma aula experimental realizada do curso atual.
 
+### Telas de gestão
+
+- **Alunos** permite consultar inativos e abrir o histórico de aulas, frequências e cobranças. Ao cadastrar, selecione o curso e uma turma ativa para iniciar na modalidade coletiva. Para alunos existentes, use **Turmas** para alterar vínculos. A modalidade acompanha as turmas ativas.
+- Em **Turmas**, selecione curso, professor e horário semanal. A opção **Aulas e frequências** conserva os participantes registrados em cada data.
+- **Aulas** abre com todas as datas. Use os botões de semana ou informe um intervalo. Na remarcação, o servidor consulta vagas para os participantes originais. O domingo permanece indisponível.
+- Em **Recorrências**, cadastre a série individual ou coletiva, consulte a prévia e confira as novas datas e cortesias. A geração é global por competência. Encerre séries com histórico para interromper a geração.
+- Em **Minha agenda**, o professor consulta seus alunos, turmas e horários e registra frequências. A gestão controla a situação da aula e a efetivação.
+
 ## Contrato da API
 
 | Operação | Requisição |
 | --- | --- |
+| Alunos inativos | GET `/api/alunos/?ativo=false` para a gestão. Por padrão, a gestão recebe ativos. O professor mantém a consulta restrita aos alunos autorizados |
+| Vagas de remarcação | GET `/api/disponibilidade-professor/?professor=1&data=2026-12-23&remarcacao=10` para a gestão. O ID da aula agendada identifica a reserva que será substituída e os participantes originais |
 | Horários e exceções | GET, POST, PATCH e DELETE em `/horarios-professores/` e `/excecoes-disponibilidade/`, com ID nas alterações e exclusões |
 | Consultar vagas | GET `/api/disponibilidade-professor/?professor=1&data=2026-12-21&tipo=experimental`. A gestão pode filtrar por aluno ou turma e curso |
-| Prévia sem gravação | GET `/api/aulas/previa-recorrencias/?mes=2026-12` |
+| Prévia sem gravação | GET `/api/aulas/previa-recorrencias/?mes=2026-12`. O campo `ocorrencias` detalha as propostas válidas, com série, nome, professor, data, hora e cortesia. Verifique `pode_gerar` e `conflitos` antes de confirmar |
 | Geração | POST `/api/aulas/gerar-recorrencias/` com `{"mes":"2026-12"}`. A operação repete a validação e responde 400 com `conflitos` se o mês não puder ser gravado integralmente |
 | Encerrar série | PATCH `/recorrencias-aulas/{id}/` com `{"ativo":false}` |
 | Alterar curso | PATCH `/api/alunos/{id}/` com `curso`. Se for exigida confirmação, reenviar com `confirmar_turmas` contendo exatamente os IDs apresentados |

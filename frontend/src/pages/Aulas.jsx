@@ -1,562 +1,140 @@
-import { useCallback, useEffect, useState } from "react"
+import { useState } from "react"
 import { Link } from "react-router-dom"
+import { useAuth } from "../services/auth"
 import api from "../services/api"
+import { dataBR, hoje } from "../services/financeiro"
+import { hora, useAcademico } from "../services/academico"
+import { Area, Frequencias, Opcoes } from "../components/Academico"
+import Agendamento from "../components/Agendamento"
 
-const hojeLocal = () => {
-    const hoje = new Date()
-    const ano = hoje.getFullYear()
-    const mes = String(hoje.getMonth() + 1).padStart(2, "0")
-    const dia = String(hoje.getDate()).padStart(2, "0")
-    return `${ano}-${mes}-${dia}`
+const situacoes = {
+    agendada: ["Agendada", "bg-blue-100 text-blue-800"],
+    realizada: ["Realizada", "bg-green-100 text-green-800"],
+    cancelada: ["Cancelada", "bg-red-100 text-red-800"],
+    falta: ["Falta", "bg-amber-100 text-amber-800"],
 }
 
-const formatarData = (data) => {
-    if (!data) return "—"
-    return new Date(`${data}T12:00:00`).toLocaleDateString("pt-BR")
+function deslocar(data, dias) {
+    const dia = new Date(data + "T12:00:00Z")
+    dia.setUTCDate(dia.getUTCDate() + dias)
+    return dia.toISOString().slice(0, 10)
 }
 
-const formatarHora = (hora) => hora?.slice(0, 5) || "—"
+export default function Aulas() {
+    const { usuario } = useAuth()
+    const gestao = usuario.permissoes.includes("academico")
+    const estado = useAcademico(gestao ? "aulas alunos inativos professores turmas" : "aulas alunos turmas")
+    const { executar, dados } = estado
+    const [edicao, setEdicao] = useState(null)
+    const [f, setFiltros] = useState({})
+    const [diretorio, setDiretorio] = useState(false)
 
-const formatarErro = (erro) => {
-    const dados = erro.response?.data
-
-    if (!dados) {
-        return "Não foi possível conectar ao servidor. Confira se o backend está rodando."
+    function filtro(campo) {
+        return { value: f[campo] || "", onChange: e => setFiltros({ ...f, [campo]: e.target.value }) }
     }
-
-    if (typeof dados === "string") return dados
-
-    return Object.entries(dados)
-        .map(([campo, mensagens]) => {
-            const texto = Array.isArray(mensagens)
-                ? mensagens.join(" ")
-                : typeof mensagens === "object"
-                    ? JSON.stringify(mensagens)
-                    : String(mensagens)
-
-            return `${campo === "non_field_errors" ? "" : `${campo}: `}${texto}`
-        })
-        .join(" | ")
-}
-
-const nomeStatus = {
-    agendada: "Agendada",
-    realizada: "Realizada",
-    cancelada: "Cancelada",
-    falta: "Falta",
-}
-
-function Aulas() {
-    const [alunos, setAlunos] = useState([])
-    const [professores, setProfessores] = useState([])
-    const [cursos, setCursos] = useState([])
-    const [aulas, setAulas] = useState([])
-    const [horarios, setHorarios] = useState([])
-
-    const [alunoId, setAlunoId] = useState("")
-    const [professorId, setProfessorId] = useState("")
-    const [data, setData] = useState(hojeLocal())
-    const [tipo, setTipo] = useState("regular")
-    const [horarioSelecionado, setHorarioSelecionado] = useState("")
-    const [observacoes, setObservacoes] = useState("")
-
-    const [carregando, setCarregando] = useState(true)
-    const [buscandoHorarios, setBuscandoHorarios] = useState(false)
-    const [salvando, setSalvando] = useState(false)
-    const [erro, setErro] = useState("")
-    const [sucesso, setSucesso] = useState("")
-
-    const alunoSelecionado = alunos.find(
-        (aluno) => String(aluno.id) === alunoId
-    )
-
-    const cursoId = alunoSelecionado?.curso
-
-    const professoresDisponiveis = professores.filter((professor) => {
-        if (!cursoId) return false
-
-        const cursosDoProfessor = professor.cursos || []
-        const possuiCurso = cursosDoProfessor.some(
-            (id) => String(typeof id === "object" ? id.id : id) === String(cursoId)
-        )
-
-        return possuiCurso && professor.ativo !== false
-    })
-
-    const carregarDados = useCallback((signal) => {
-        const lista = resposta => resposta.data.results ?? resposta.data
-        return Promise.all([
-            api.get("/api/alunos/", { signal }),
-            api.get("/api/professores/", { signal }),
-            api.get("/api/cursos/", { signal }),
-            api.get("/aulas/", { signal }),
-        ]).then(([resAlunos, resProfessores, resCursos, resAulas]) => {
-            if (signal?.aborted) return
-            setErro("")
-            setAlunos(lista(resAlunos))
-            setProfessores(lista(resProfessores))
-            setCursos(lista(resCursos))
-            setAulas(lista(resAulas))
-        }).catch(e => {
-            if (!signal?.aborted) setErro(formatarErro(e))
-        }).finally(() => {
-            if (!signal?.aborted) setCarregando(false)
-        })
-    }, [])
-
-    useEffect(() => {
-        const controller = new AbortController()
-        carregarDados(controller.signal)
-        return () => controller.abort()
-    }, [carregarDados])
-
-    function limparHorario() {
-        setHorarios([])
-        setHorarioSelecionado("")
-        setBuscandoHorarios(false)
+    function semana(passo) {
+        const base = passo && f.inicio ? f.inicio : hoje()
+        const dia = new Date(base + "T12:00:00Z").getUTCDay()
+        const inicio = deslocar(base, passo * 7 - ((dia + 6) % 7))
+        setFiltros({ ...f, inicio, fim: deslocar(inicio, 6) })
     }
-
-    useEffect(() => {
-        if (!alunoId || !professorId || !data || !tipo) return
-
-        let ativo = true
-
-        const buscarHorarios = async () => {
-            setBuscandoHorarios(true)
-            setErro("")
-
-            try {
-                const resposta = await api.get(
-                    "/api/disponibilidade-professor/",
-                    {
-                        params: {
-                            professor: professorId,
-                            data,
-                            tipo,
-                            aluno: alunoId,
-                        },
-                    }
-                )
-
-                const lista = Array.isArray(resposta.data)
-                    ? resposta.data
-                    : resposta.data.results || []
-
-                if (ativo) setHorarios(lista)
-            } catch (e) {
-                if (ativo) {
-                    setHorarios([])
-                    setErro(formatarErro(e))
-                }
-            } finally {
-                if (ativo) setBuscandoHorarios(false)
-            }
-        }
-
-        buscarHorarios()
-
-        return () => {
-            ativo = false
-        }
-    }, [alunoId, professorId, data, tipo])
-
-    const agendarAula = async (e) => {
-        e.preventDefault()
-        setErro("")
-        setSucesso("")
-
-        const horario = horarios.find(
-            (item, indice) =>
-                String(indice) === horarioSelecionado
-        )
-
-        if (!horario) {
-            setErro("Selecione um horário disponível.")
-            return
-        }
-
-        setSalvando(true)
-
-        try {
-            await api.post("/aulas/", {
-                aluno: Number(alunoId),
-                professor: Number(professorId),
-                curso: Number(cursoId),
-                horario: horario.horario ?? null,
-                data,
-                hora_inicio: horario.hora_inicio,
-                tipo,
-                status: "agendada",
-                observacoes,
-            })
-
-            setSucesso("Aula agendada com sucesso!")
-            limparHorario()
-            setAlunoId("")
-            setProfessorId("")
-            setObservacoes("")
-            await carregarDados()
-        } catch (e) {
-            setErro(formatarErro(e))
-        } finally {
-            setSalvando(false)
-        }
+    function alterar(a, status) {
+        const cancelar = status === "cancelada"
+        const realizada = cancelar && a.status === "realizada"
+        const aviso = realizada ? "Esta aula já foi realizada. As frequências serão preservadas. " : ""
+        if (!window.confirm(aviso + (cancelar ? "Cancelar" : "Marcar como " + status) +
+            " a aula #" + a.id + " de " + (a.turma_nome || a.aluno_nome) + "?")) return
+        executar(() => api.patch("/aulas/" + a.id + "/", { status, confirmar_cancelamento: realizada }),
+            "Aula " + status + (a.tipo === "experimental" ? ". Situação cadastral mantida." : "."))
     }
-
-    async function registrar(aula, aluno) {
-        const aviso = aluno
-            ? "Confirmar a efetivação de " + aluno.nome + " e a primeira mensalidade?"
-            : "Confirmar a realização desta aula?"
-        if (!window.confirm(aviso)) return
-        setSalvando(true)
-        setSucesso("")
-        setErro("")
-        try {
-            if (aluno) {
-                const { data } = await api.post("/api/alunos/" + aluno.id + "/efetivar/")
-                setSucesso(data.efetivado ? "Aluno efetivado. Confira a mensalidade em Mensalidades." : "Aluno já efetivado.")
-            } else {
-                await api.patch("/aulas/" + aula.id + "/", { status: "realizada" })
-                setSucesso("Aula realizada. A situação cadastral foi mantida.")
-            }
-            await carregarDados()
-        } catch (e) {
-            setErro(formatarErro(e))
-        } finally {
-            setSalvando(false)
-        }
+    function efetivar(aluno) {
+        if (!window.confirm("Confirmar a efetivação de " + aluno.nome + " e a primeira mensalidade?")) return
+        executar(() => api.post("/api/alunos/" + aluno.id + "/efetivar/"),
+            r => r.data.efetivado ? "Aluno efetivado. Confira a cobrança em Mensalidades." : "Aluno já efetivado.")
     }
-
-    const cancelarAula = async (aula) => {
-        const confirmar = window.confirm(
-            (aula.status === "realizada" ? "Esta aula já foi realizada. O histórico será preservado. " : "") +
-            `Deseja cancelar a aula de ${aula.aluno_nome || aula.turma_nome} em ${formatarData(aula.data)} às ${formatarHora(aula.hora_inicio)}?`
-        )
-
-        if (!confirmar) return
-
-        setErro("")
-        setSucesso("")
-
-        try {
-            await api.delete(`/aulas/${aula.id}/`, { data: { confirmar_cancelamento: aula.status === "realizada" } })
-            setSucesso("Aula cancelada com sucesso.")
-            await carregarDados()
-        } catch (e) {
-            setErro(formatarErro(e))
-        }
+    function registrar(id, status) {
+        executar(() => api.patch("/frequencias-aulas/" + id + "/", { status }), "Frequência registrada.")
     }
+    const alunos = dados ? [...dados.alunos, ...(dados.inativos || [])] : []
+    const invalido = f.inicio && f.fim && f.inicio > f.fim
+    const aulas = dados?.aulas.filter(a =>
+        (!f.inicio || a.data >= f.inicio) && (!f.fim || (a.data && a.data <= f.fim))
+        && (!f.professor || a.professor === Number(f.professor))
+        && (!f.turma || a.turma === Number(f.turma))
+        && (!f.status || a.status === f.status)
+        && (!f.aluno || a.aluno === Number(f.aluno) || a.frequencias.some(x => x.aluno === Number(f.aluno))))
+    const professores = [...new Map(dados?.aulas.map(a => [a.professor, { id: a.professor, nome: a.professor_nome }])).values()]
 
-    return (
-        <main className="min-h-full bg-slate-950 px-4 py-8 text-white sm:px-6 lg:px-8">
-            <div className="mx-auto max-w-7xl space-y-8">
-                <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                    <div>
-                        <p className="mb-2 text-sm font-medium text-purple-400">
-                            GESTÃO ACADÊMICA
-                        </p>
-                        <h1 className="text-3xl font-bold tracking-tight">
-                            Aulas
-                        </h1>
-                        <p className="mt-2 text-sm text-slate-400">
-                            Organize os agendamentos e acompanhe as aulas da escola.
-                        </p>
-                    </div>
-
-                    <Link className="text-purple-300 underline" to={"/disponibilidade?professor=" + professorId}>
-                        Gerenciar disponibilidade
-                    </Link>
-                    <button
-                        onClick={() => { setCarregando(true); carregarDados() }}
-                        disabled={carregando}
-                        className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium transition hover:bg-slate-800 disabled:opacity-50"
-                    >
-                        ↻ Atualizar
-                    </button>
-                </header>
-
-                {erro && (
-                    <div
-                        role="alert"
-                        className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
-                    >
-                        {erro}
-                    </div>
-                )}
-
-                {sucesso && (
-                    <div
-                        role="status"
-                        className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-300"
-                    >
-                        {sucesso}
-                    </div>
-                )}
-
-                <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-lg sm:p-7">
-                    <div className="mb-6">
-                        <h2 className="text-xl font-semibold">
-                            Agendar nova aula
-                        </h2>
-                        <p className="mt-1 text-sm text-slate-400">
-                            Os horários são consultados conforme o professor, a data e o tipo de aula.
-                        </p>
-                    </div>
-
-                    <form onSubmit={agendarAula} className="space-y-5">
-                        <div className="grid gap-5 md:grid-cols-2">
-                            <div>
-                                <label className="mb-2 block text-sm font-medium text-slate-300">
-                                    Aluno
-                                </label>
-                                <select
-                                    required
-                                    value={alunoId}
-                                    onChange={(e) => { limparHorario(); setProfessorId(""); setAlunoId(e.target.value) }}
-                                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm outline-none focus:border-purple-500"
-                                >
-                                    <option value="">Selecione um aluno</option>
-                                    {alunos
-                                        .filter((aluno) => aluno.ativo !== false)
-                                        .map((aluno) => (
-                                            <option key={aluno.id} value={aluno.id}>
-                                                {aluno.nome} · {aluno.experimental ? "Experimental" : "Regular"}
-                                            </option>
-                                        ))}
-                                </select>
-                            </div>
-
-                            <div>
-                                <label className="mb-2 block text-sm font-medium text-slate-300">
-                                    Curso
-                                </label>
-                                <div className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-3 text-sm text-slate-300">
-                                    {cursos.find(
-                                        (curso) => String(curso.id) === String(cursoId)
-                                    )?.nome || "Selecione um aluno primeiro"}
-                                </div>
-                            </div>
-
-                            <div>
-                                <label className="mb-2 block text-sm font-medium text-slate-300">
-                                    Professor
-                                </label>
-                                <select
-                                    required
-                                    value={professorId}
-                                    onChange={(e) => { limparHorario(); setProfessorId(e.target.value) }}
-                                    disabled={!alunoId}
-                                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm outline-none focus:border-purple-500 disabled:opacity-50"
-                                >
-                                    <option value="">Selecione um professor</option>
-                                    {professoresDisponiveis.map((professor) => (
-                                        <option key={professor.id} value={professor.id}>
-                                            {professor.nome}
-                                        </option>
-                                    ))}
-                                </select>
-                                {alunoId && professoresDisponiveis.length === 0 && (
-                                    <p className="mt-2 text-xs text-amber-400">
-                                        Nenhum professor ativo encontrado para este curso.
-                                    </p>
-                                )}
-                            </div>
-
-                            <div>
-                                <label className="mb-2 block text-sm font-medium text-slate-300">
-                                    Data da aula
-                                </label>
-                                <input
-                                    required
-                                    type="date"
-                                    min={hojeLocal()}
-                                    value={data}
-                                    onChange={(e) => { limparHorario(); setData(e.target.value) }}
-                                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm outline-none focus:border-purple-500"
-                                />
-                            </div>
-
-                            <div>
-                                <label className="mb-2 block text-sm font-medium text-slate-300">
-                                    Tipo de aula
-                                </label>
-                                <select
-                                    value={tipo}
-                                    onChange={(e) => { limparHorario(); setTipo(e.target.value) }}
-                                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm outline-none focus:border-purple-500"
-                                >
-                                    <option value="regular">Regular · 60 minutos</option>
-                                    <option value="experimental">Experimental · 30 minutos</option>
-                                </select>
-                            </div>
-
-                            <div>
-                                <label className="mb-2 block text-sm font-medium text-slate-300">
-                                    Horário disponível
-                                </label>
-                                <select
-                                    required
-                                    value={horarioSelecionado}
-                                    onChange={(e) => setHorarioSelecionado(e.target.value)}
-                                    disabled={!professorId || buscandoHorarios || horarios.length === 0}
-                                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm outline-none focus:border-purple-500 disabled:opacity-50"
-                                >
-                                    <option value="">
-                                        {buscandoHorarios
-                                            ? "Buscando horários..."
-                                            : horarios.length
-                                                ? "Selecione um horário"
-                                                : "Nenhum horário disponível"}
-                                    </option>
-                                    {horarios.map((horario, indice) => (
-                                        <option key={`${horario.hora_inicio}-${indice}`} value={indice}>
-                                            {formatarHora(horario.hora_inicio)} – {formatarHora(horario.hora_fim)}
-                                            {horario.extraordinario ? " · Extra" : ""}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-                        </div>
-
-                        <div>
-                            <label className="mb-2 block text-sm font-medium text-slate-300">
-                                Observações (opcional)
-                            </label>
-                            <textarea
-                                rows={3}
-                                value={observacoes}
-                                onChange={(e) => setObservacoes(e.target.value)}
-                                placeholder="Informações adicionais sobre a aula..."
-                                className="w-full resize-y rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm outline-none placeholder:text-slate-600 focus:border-purple-500"
-                            />
-                        </div>
-
-                        <div className="flex justify-end">
-                            <button
-                                type="submit"
-                                disabled={salvando || buscandoHorarios || !horarioSelecionado}
-                                className="rounded-lg bg-purple-600 px-6 py-3 text-sm font-semibold transition hover:bg-purple-500 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                                {salvando ? "Agendando..." : "Confirmar agendamento"}
-                            </button>
-                        </div>
-                    </form>
-                </section>
-
-                <section className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-lg">
-                    <div className="border-b border-slate-800 px-5 py-5 sm:px-7">
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div>
-                                <h2 className="text-xl font-semibold">
-                                    Aulas cadastradas
-                                </h2>
-                                <p className="mt-1 text-sm text-slate-400">
-                                    Consulte os agendamentos e cancele quando necessário.
-                                </p>
-                            </div>
-                            <span className="rounded-full bg-purple-500/10 px-3 py-1 text-sm font-medium text-purple-300">
-                                Agendadas {aulas.filter(a => a.status === "agendada").length}
-                                {" · "}Realizadas {aulas.filter(a => a.status === "realizada").length}
-                                {" · "}Faltas {aulas.filter(a => a.status === "falta").length}
-                                {" · "}Canceladas {aulas.filter(a => a.status === "cancelada").length}
-                            </span>
-                        </div>
-                    </div>
-
-                    {carregando ? (
-                        <p className="px-6 py-10 text-center text-sm text-slate-400">
-                            Carregando aulas...
-                        </p>
-                    ) : aulas.length === 0 ? (
-                        <p className="px-6 py-10 text-center text-sm text-slate-400">
-                            Nenhuma aula cadastrada ainda.
-                        </p>
-                    ) : (
-                        <div className="overflow-x-auto">
-                            <table className="w-full min-w-[850px] text-left text-sm">
-                                <thead className="bg-slate-950/70 text-xs uppercase tracking-wider text-slate-400">
-                                <tr>
-                                    <th className="px-5 py-4 font-medium">Aluno / Curso</th>
-                                    <th className="px-5 py-4 font-medium">Professor</th>
-                                    <th className="px-5 py-4 font-medium">Data</th>
-                                    <th className="px-5 py-4 font-medium">Horário</th>
-                                    <th className="px-5 py-4 font-medium">Tipo</th>
-                                    <th className="px-5 py-4 font-medium">Status</th>
-                                    <th className="px-5 py-4 font-medium">Ação</th>
-                                </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-800">
-                                {[...aulas]
-                                    .sort((a, b) =>
-                                        `${a.data}T${a.hora_inicio}`.localeCompare(
-                                            `${b.data}T${b.hora_inicio}`
-                                        )
-                                    )
-                                    .map((aula) => (
-                                        <tr key={aula.id} className="transition hover:bg-slate-800/40">
-                                            <td className="px-5 py-4">
-                                                <p className="font-medium text-white">
-                                                    {aula.aluno_nome || aula.turma_nome}
-                                                    {aula.aluno && <small className="block">Cadastro {aula.aluno_experimental ? "experimental" : "regular"}</small>}
-                                                </p>
-                                                <p className="mt-1 text-xs text-slate-400">
-                                                    {aula.curso_nome}
-                                                </p>
-                                            </td>
-                                            <td className="px-5 py-4 text-slate-300">
-                                                {aula.professor_nome}
-                                            </td>
-                                            <td className="px-5 py-4 text-slate-300">
-                                                {formatarData(aula.data)}
-                                            </td>
-                                            <td className="px-5 py-4 text-slate-300">
-                                                {formatarHora(aula.hora_inicio)} – {formatarHora(aula.hora_fim)}
-                                            </td>
-                                            <td className="px-5 py-4 text-slate-300">
-                                                {aula.tipo === "experimental" ? "Experimental" : "Regular"}
-                                            </td>
-                                            <td className="px-5 py-4">
-                                                    <span
-                                                        className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${
-                                                            aula.status === "agendada"
-                                                                ? "bg-blue-500/10 text-blue-300"
-                                                                : aula.status === "realizada"
-                                                                    ? "bg-emerald-500/10 text-emerald-300"
-                                                                    : aula.status === "cancelada"
-                                                                        ? "bg-red-500/10 text-red-300"
-                                                                        : "bg-amber-500/10 text-amber-300"
-                                                        }`}
-                                                    >
-                                                        {nomeStatus[aula.status] || aula.status}
-                                                    </span>
-                                            </td>
-                                            <td className="px-5 py-4">
-                                                {aula.status === "agendada" && <button disabled={salvando}
-                                                    className="block text-green-300" onClick={() => registrar(aula)}>Marcar realizada</button>}
-                                                {aula.tipo === "experimental" && aula.status === "realizada" &&
-                                                    alunos.filter(a => a.ativo && a.experimental && a.curso === aula.curso &&
-                                                        (a.id === aula.aluno || aula.frequencias.some(f => f.aluno === a.id))
-                                                    ).map(a => <button className="block text-green-300" key={a.id} disabled={salvando}
-                                                        onClick={() => registrar(aula, a)}>Efetivar {a.nome}</button>)}
-                                                {aula.status !== "cancelada" && (
-                                                    <button
-                                                        onClick={() => cancelarAula(aula)}
-                                                        className="font-medium text-red-300 transition hover:text-red-200"
-                                                    >
-                                                        Cancelar
-                                                    </button>
-                                                )}
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    )}
-                </section>
+    return <Area titulo={gestao ? "Aulas" : "Minha agenda"} estado={estado}>{dados && <>
+        {gestao && edicao ? <Agendamento estado={estado} atual={edicao} fechar={() => setEdicao(null)} /> :
+            <section className="painel">
+                <div className="acoes">
+                    {gestao ? <button onClick={() => { estado.limpar(); setEdicao({}) }}>Agendar aula</button> :
+                        <button onClick={() => setDiretorio(!diretorio)}>Meus alunos e turmas</button>}
+                    <button className="secundario" onClick={estado.atualizar}>Atualizar agenda</button>
+                    <Link to="/disponibilidade">Gerenciar disponibilidade</Link>
+                    {gestao && <Link to="/recorrencias">Recorrências</Link>}
+                </div>
+                {diretorio && <>
+                    <strong>Alunos autorizados</strong>
+                    <p>{alunos.map(a => a.nome + " #" + a.id).join(", ") || "Nenhum aluno vinculado."}</p>
+                    <strong>Turmas</strong>
+                    {dados.turmas.length === 0 && <p>Nenhuma turma vinculada.</p>}
+                    {dados.turmas.map(t => <p key={t.id}>{t.nome} · {t.curso_nome} · {t.dia_semana} {hora(t.hora_inicio)}
+                        {!t.ativo && " · Inativa"} — {alunos.filter(a => t.alunos.includes(a.id)).map(a => a.nome).join(", ")}</p>)}
+                </>}
+            </section>}
+        <section className="painel">
+            <div className="acoes">
+                <button className="secundario" onClick={() => semana(-1)}>Semana anterior</button>
+                <button onClick={() => semana(0)}>Esta semana</button>
+                <button className="secundario" onClick={() => semana(1)}>Próxima semana</button>
+                <button className="secundario" onClick={() => setFiltros({})}>Limpar filtros</button>
             </div>
-        </main>
-    )
+            <div className="grade">
+                <label>De<input type="date" {...filtro("inicio")} /></label>
+                <label>Até<input type="date" {...filtro("fim")} /></label>
+                {gestao && <label>Professor<select {...filtro("professor")}><option value="">Todos</option><Opcoes lista={professores} /></select></label>}
+                <label>Aluno<select {...filtro("aluno")}><option value="">Todos</option><Opcoes lista={alunos} /></select></label>
+                <label>Turma<select {...filtro("turma")}><option value="">Todas</option><Opcoes lista={dados.turmas} /></select></label>
+                <label>Situação<select {...filtro("status")}><option value="">Todas</option>
+                    {Object.entries(situacoes).map(([id, [nome]]) => <option key={id} value={id}>{nome}</option>)}
+                </select></label>
+            </div>
+            {invalido ? <p role="alert">O início deve anteceder ou coincidir com o fim.</p> :
+                !aulas.length ? <p>Sem aulas neste período ou filtro.</p> :
+                    <p>{Object.entries(situacoes).map(([id, [nome]]) =>
+                        nome + " · " + aulas.filter(a => a.status === id).length).join("   /   ")}</p>}
+        </section>
+        {!invalido && aulas.map((a, i) => <article key={a.id} className="painel">
+            {(!i || aulas[i - 1].data !== a.data) && <h2>{a.data ? new Date(a.data + "T12:00:00").toLocaleDateString("pt-BR",
+                { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : "Sem data"}</h2>}
+            <div className="acoes">
+                <strong>{hora(a.hora_inicio)} – {hora(a.hora_fim)} · #{a.id} · {a.turma_nome || a.aluno_nome}</strong>
+                <span className={"rounded-full text-xs px-3 py-1 " + situacoes[a.status][1]}>{situacoes[a.status][0]}</span>
+                {a.cortesia && <strong className="text-purple-700">Cortesia</strong>}
+                {a.data_original && a.data_original !== a.data && <span>Original em {dataBR(a.data_original)}</span>}
+            </div>
+            <p>{a.curso_nome} · {a.professor_nome} · {a.turma ? "Coletiva" : "Individual"} · {a.tipo === "experimental" ? "Experimental" : "Regular"}
+                {gestao && a.aluno && (a.aluno_experimental ? " · Cadastro experimental" : " · Cadastro regular")}</p>
+            {a.observacoes && <p>{a.observacoes}</p>}
+            <Frequencias aula={a} registrar={registrar} />
+            {gestao && !edicao && a.status !== "cancelada" && <div className="acoes">
+                {a.status === "agendada" && <>
+                    <button onClick={() => alterar(a, "realizada")}>Marcar realizada</button>
+                    {!a.turma && <button className="secundario" onClick={() => alterar(a, "falta")}>Registrar falta</button>}
+                    <button className="secundario" onClick={() => {
+                        estado.limpar()
+                        setEdicao(a)
+                        window.scrollTo(0, 0)
+                    }}>Remarcar</button>
+                </>}
+                {a.tipo === "experimental" && a.status === "realizada" &&
+                    dados.alunos.filter(x => x.experimental && x.curso === a.curso &&
+                        (a.aluno === x.id || a.frequencias.some(y => y.aluno === x.id))).map(x =>
+                        <button key={x.id} onClick={() => efetivar(x)}>Efetivar {x.nome}</button>)}
+                <button className="perigo" onClick={() => alterar(a, "cancelada")}>Cancelar aula</button>
+            </div>}
+        </article>)}
+    </>}</Area>
 }
-
-export default Aulas

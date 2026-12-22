@@ -7,6 +7,8 @@ import Cursos from "./pages/Cursos"
 import Mensalidades from "./pages/Mensalidades"
 import Professores from "./pages/Professores"
 import Dashboard from "./pages/Dashboard"
+import Turmas from "./pages/Turmas"
+import Recorrencias from "./pages/Recorrencias"
 import Aulas from "./pages/Aulas"
 import Acesso from "./pages/Acesso"
 import Contas from "./pages/Contas"
@@ -33,6 +35,8 @@ function Rotas() {
                 <Route path="/alunos" element={<Alunos />} />
                 <Route path="/cursos" element={<Cursos />} />
                 <Route path="/professores" element={<Professores />} />
+                <Route path="/turmas" element={<Turmas />} />
+                <Route path="/recorrencias" element={<Recorrencias />} />
                 <Route path="/aulas" element={<Aulas />} />
             </>}
             <Route path="*" element={<Navigate to={inicio} replace />} />
