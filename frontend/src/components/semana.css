@@ -1,7 +1,7 @@
-.academico .semana { padding: .8rem; }
-.semana .rolagem { overflow: auto; max-height: 72vh; border: 1px solid #cbd5e1; border-radius: .6rem; }
-.semana .calendario { display:grid; grid-template-columns: 3.6rem repeat(6,minmax(8.4rem,1fr)); font-size:.78rem; }
-.semana .rotulo { position:sticky; top:0; z-index:2; background:#fff; font-weight:600; padding:.6rem .2rem; text-align:center; border-bottom:1px solid #cbd5e1; }
+.academico .semana { padding: .5rem; gap: .45rem; }
+.semana .rolagem { overflow: auto; max-height: 88dvh; border: 1px solid #cbd5e1; border-radius: .6rem; }
+.semana .calendario { display:grid; grid-template-columns: 3.6rem repeat(6,minmax(7.4rem,1fr)); font-size:.78rem; }
+.semana .rotulo { position:sticky; top:0; z-index:2; background:#fff; font-weight:600; padding:.25rem .15rem; text-align:center; border-bottom:1px solid #cbd5e1; }
 .semana .rotulo.agora { background:var(--marca); color:white; }
 .semana .eixo, .semana .canto { position:sticky; left:0; background:white; z-index:1; }
 .semana .canto { z-index:3; }
@@ -24,3 +24,28 @@
 .detalhes header { position:sticky; top:0; background:white; z-index:2; padding:.8rem 1rem; display:flex; justify-content:space-between; align-items:center; gap:.5rem; border-bottom:1px solid #e2e8f0; }
 .detalhes .retorno { padding:.7rem 1rem; background:#f1f5f9; position:sticky; top:3.8rem; z-index:1; }
 @media (max-width:600px) { .academico .semana { padding:.3rem; } .semana .legenda { padding:.4rem; } }
+
+.semana .legenda { gap:.35rem; }
+.academico .semana .legenda select { margin:0; padding:.3rem; }
+.semana .legenda [role=group] { display:flex; gap:2px; }
+.academico .semana .legenda button { font-size:.8rem; padding:.35rem .55rem; }
+.semana .legenda button[aria-pressed=false] { background:#e2e8f0; color:#334155; }
+.semana .legenda span { padding:.1rem .35rem; }
+.semana .legenda span:last-child { background:#f1f5f9; }
+.academico .semana.compacta button.bloco {
+  padding:0 4px;
+  font-size:12px;
+  line-height:13px;
+  justify-content:center;
+  overflow:hidden;
+}
+.semana.compacta .bloco > * {
+  width:100%;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  flex-shrink:0;
+}
+.semana.compacta .bloco strong { font-weight:650; }
+.semana.compacta .bloco.realizada strong::before { content:"✓ "; }
+.semana.compacta .bloco.falta strong::before { content:"Falta · "; }

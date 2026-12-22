@@ -5,7 +5,7 @@ import { dataBR, hoje } from "../services/financeiro"
 import "./semana.css"
 
 const dias = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"]
-const escala = 3
+
 function minutos(valor) {
     const [h, m, s = 0] = valor.split(":").map(Number)
     return h * 60 + m + s / 60
@@ -30,6 +30,8 @@ function distribuir(itens) {
 }
 
 export default function Semana({ datas, professor, aulas, dados, abrir, agendar }) {
+    const [compacta, setCompacta] = useState(true)
+    const escala = (compacta ? 56 : 120) / 60
     const [tipo, setTipo] = useState("regular")
     const [resultado, setResultado] = useState(null)
     const chave = [professor, datas[0], tipo].join("/")
@@ -62,17 +64,21 @@ export default function Semana({ datas, professor, aulas, dados, abrir, agendar 
     const atual = resultado?.chave === chave && resultado.dados === dados ? resultado : null
     const itens = [...aulas, ...(atual?.vagas || [])].filter(a => a.hora_inicio && a.hora_fim)
         .map(a => ({ a, inicio: minutos(a.hora_inicio), fim: minutos(a.hora_fim) }))
-    const inicio = itens.length ? Math.max(0, Math.floor(Math.min(...itens.map(i => i.inicio)) / 60) - 1) : 8
-    const fim = itens.length ? Math.min(24, Math.max(inicio + 4, Math.ceil(Math.max(...itens.map(i => i.fim)) / 60) + 1)) : 18
+    const inicio = itens.length ? Math.max(0, Math.floor(Math.min(...itens.map(i => i.inicio)) / 60)) : 8
+    const fim = itens.length ? Math.min(24, Math.max(inicio + 1, Math.ceil(Math.max(...itens.map(i => i.fim)) / 60))) : 18
     const altura = (fim - inicio) * 60 * escala
-    return <section className="painel semana">
+    return <section className={"painel semana" + (compacta ? " compacta" : "")}>
         <div className="acoes legenda">
-            <label>Consultar vagas para <select value={tipo} onChange={e => setTipo(e.target.value)}>
+            <div role="group" aria-label="Densidade da agenda">
+                <button type="button" aria-pressed={compacta} onClick={() => setCompacta(true)}>Compacta</button>
+                <button type="button" aria-pressed={!compacta} onClick={() => setCompacta(false)}>Expandida</button>
+            </div>
+            <label><select aria-label="Consultar vagas para" value={tipo} onChange={e => setTipo(e.target.value)}>
                 <option value="regular">Regular · 60 min</option><option value="experimental">Experimental · 30 min</option>
             </select></label>
             <span className="individual">Individual</span><span className="coletiva">Coletiva</span>
             <span className="experimental">Experimental</span><span className="livre">Disponível</span>
-            <span>Fundo cinza · sem vaga oferecida</span>
+            <span>Sem vaga</span>
         </div>
         {!professor ? <p>Selecione um professor para consultar vagas.</p> :
             !atual ? <p role="status">Consultando disponibilidade…</p> :
@@ -99,9 +105,11 @@ export default function Semana({ datas, professor, aulas, dados, abrir, agendar 
                             style={{ top: (ini - inicio * 60) * escala, height: (final - ini) * escala,
                                 left: coluna * largura + "%", width: largura + "%" }}
                             title={[nome, periodo, info].join(" ")}
+                            aria-label={[nome, periodo, info].join(" ")}
                             onClick={() => a.id ? abrir(a) : agendar({ ...a, professor, tipo })}>
                             <span>{periodo}</span><strong>{nome}</strong>
-                            {a.id && <span>{info}</span>}
+                            {a.id && !compacta && <span>{info}</span>}
+                            {a.id && compacta && final - ini >= 45 && <span>{a.status}{a.cortesia ? " · Cortesia" : a.recorrencia || a.recorrente ? " · Série" : ""}</span>}
                         </button>
                     })}
                 </div>)}
