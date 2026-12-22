@@ -14,6 +14,7 @@ const botaoPerigo =
     "px-3 py-1.5 rounded-md bg-red-500 text-white text-sm font-medium hover:bg-red-600 transition-colors";
 
 function Professores() {
+    const [ativos, setAtivos] = useState(true)
     const [professores, setProfessores] = useState([])
     const [cursos, setCursos] = useState([])
     const [professor, setProfessor] = useState(new Professor())
@@ -21,10 +22,14 @@ function Professores() {
     const [modalAberto, setModalAberto] = useState(false)
 
     useEffect(() => {
-        api.get("/api/professores/")
-            .then((response) => setProfessores(response.data))
-            .catch((error) => console.log("Erro ao buscar professores:", error))
+        const controller = new AbortController()
+        api.get("/api/professores/", { params: { ativo: ativos }, signal: controller.signal })
+            .then(({ data }) => { if (!controller.signal.aborted) setProfessores(data) })
+            .catch(error => { if (!controller.signal.aborted) console.error("Erro ao buscar professores:", error) })
+        return () => controller.abort()
+    }, [ativos])
 
+    useEffect(() => {
         api.get("/api/cursos/")
             .then((response) => setCursos(response.data))
             .catch((error) => console.log("Erro ao buscar cursos:", error))
@@ -103,9 +108,15 @@ function Professores() {
                     <p className="text-gray-400 mt-1">Corpo docente da escola.</p>
                 </div>
 
-                <button onClick={abrirModalNovoProfessor} className={botaoPrimario}>
+                <label className="text-white">
+                    <input type="checkbox" checked={!ativos} onChange={e => {
+                        setProfessores([])
+                        setAtivos(!e.target.checked)
+                    }} /> Mostrar somente inativos
+                </label>
+                {ativos && <button onClick={abrirModalNovoProfessor} className={botaoPrimario}>
                     + Registrar Professor
-                </button>
+                </button>}
             </div>
 
             <div className="flex flex-col gap-3">
@@ -119,15 +130,15 @@ function Professores() {
                                 </p>
                             </div>
 
-                            <div className="flex gap-2 shrink-0">
+                            {ativos && <div className="flex gap-2 shrink-0">
                                 <button onClick={() => iniciarEdicaoProfessor(professorAtual.id)} className={botaoNeutro}>
                                     Editar
                                 </button>
 
                                 <button onClick={() => excluirProfessor(professorAtual.id)} className={botaoPerigo}>
-                                    Excluir
+                                    Inativar
                                 </button>
-                            </div>
+                            </div>}
                         </div>
 
                         <div className="flex flex-wrap gap-2 mt-3">

@@ -259,7 +259,8 @@ def lista_cursos(request):
         serializer = CursoSerializer(data=request.data)
 
         if serializer.is_valid():
-            serializer.save()
+            curso = serializer.save()
+            curso.quantidade_alunos = 0
             return Response(serializer.data, status=201)
 
         return Response(serializer.errors, status=400)
@@ -274,7 +275,10 @@ def lista_cursos(request):
 def lista_professores(request):
 
     if request.method == 'GET':
-        dados = Professor.objects.all()
+        ativo = request.query_params.get('ativo', 'true')
+        if ativo not in ('true', 'false'):
+            raise ValidationError({'ativo': 'Informe true ou false.'})
+        dados = Professor.objects.filter(ativo=ativo == 'true')
         if request.professor_id:
             dados = dados.filter(pk=request.professor_id)
         serializer = ProfessorSerializer(dados, many=True)

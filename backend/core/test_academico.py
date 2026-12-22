@@ -64,6 +64,30 @@ class Escola:
 
 
 class AgendaTests(Escola, APITestCase):
+    def test_professor_inativo_apenas_com_filtro_e_historico_preservado(self):
+        aula = self.criar(self.segunda)
+        self.client.patch(f'/aulas/{aula.pk}/', {'status': 'realizada'})
+        url = '/api/professores/'
+        self.assertEqual(self.client.delete(f'{url}{self.q.pk}/').status_code, 200)
+        self.assertEqual([p['id'] for p in self.client.get(url).data], [self.p.pk])
+        inativos = self.client.get(url, {'ativo': 'false'}).data
+        self.assertEqual([p['id'] for p in inativos], [self.q.pk])
+        self.assertEqual(inativos[0]['cursos'], [self.curso.pk])
+        self.assertEqual(self.client.get(f'{url}{self.q.pk}/').data['id'], self.q.pk)
+        aula.refresh_from_db()
+        self.assertEqual(aula.professor_id, self.q.pk)
+        self.docente()
+        self.assertEqual(self.client.get(url, {'ativo': 'false'}).data, [])
+
+    def test_curso_criado_tem_mesma_contagem_da_listagem(self):
+        url = '/api/cursos/'
+        r = self.client.post(url, {'nome': 'Flauta'}, format='json')
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(r.data['quantidade_alunos'], 0)
+        cursos = {c['id']: c for c in self.client.get(url).data}
+        self.assertEqual(cursos[r.data['id']], r.data)
+        self.assertEqual(cursos[self.curso.pk]['quantidade_alunos'], 2)
+
     def test_remarcacao_preserva_origem_cortesia_e_frequencias(self):
         serie = self.recorrencia(aluno=None, turma=self.t.pk)
         self.assertEqual(self.client.post(GERAR, MES).data['aulas_criadas'], 5)
