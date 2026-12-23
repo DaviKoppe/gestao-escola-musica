@@ -8,6 +8,10 @@ __pycache__/
 venv/
 .venv/
 backend/staticfiles/
+backend/ui/
+*.dump
+*.backup
+*.sql
 *.pem
 *.key
 

@@ -66,9 +66,11 @@ As rotas HTML `/dashboard/`, `/pagar/{id}/`, `/aluno/{id}/historico/` e `/aluno/
 
 ## Preparação da hospedagem
 
+O roteiro de homologação com dados fictícios e os limites do Render Free estão em [DEPLOY.md](DEPLOY.md).
+
 - Defina `AIDEAL_ENV=production` explicitamente. O modo de produção força a depuração desligada, redireciona HTTP para HTTPS e exige cookies seguros. Use uma `SECRET_KEY` exclusiva e aleatória com pelo menos 50 caracteres, entregue pelo cofre do provedor. Configure `ALLOWED_HOSTS` com nomes exatos separados por vírgulas e as variáveis de banco no serviço. Nunca envie segredos ao Vite ou aos logs.
 - Publique o conteúdo de `frontend/dist` após o build. Sirva o React com fallback para `index.html` apenas nas rotas da interface. Encaminhe ao Django os prefixos `/api/`, `/aulas/`, `/turmas/`, `/frequencias-aulas/`, `/recorrencias-aulas/`, `/horarios-professores/`, `/excecoes-disponibilidade/` e, se habilitado, `/admin/`. Preserve a distinção entre a página React `/aulas` e a API `/aulas/`. Não normalize as barras entre elas.
-- Preserve Host, Origin, cookies e o cabeçalho CSRF. Desabilite o cache compartilhado das respostas autenticadas. Use uma origem HTTPS única. CORS e origens adicionais de CSRF permanecem vazios. A implantação em domínios independentes exige primeiro um encaminhamento pela origem do React.
+- Preserve Host, Origin, cookies e o cabeçalho CSRF. Desabilite o cache compartilhado das respostas autenticadas. Use uma origem HTTPS única. CORS permanece fechado. Em produção, o Django inclui somente as origens HTTPS dos hosts configurados em `CSRF_TRUSTED_ORIGINS`.
 - O reconhecimento de `X-Forwarded-Proto` vem desligado. Habilite `TRUST_PROXY_HTTPS=1` somente se o provedor confirmar que o proxy substitui o cabeçalho recebido, informa o protocolo real e impede acesso direto ao backend. Sem essa garantia, termine TLS no servidor apropriado e valide o esquema recebido pelo Django. Teste redirecionamentos antes de abrir o acesso.
 - O limitador usa `REMOTE_ADDR`. Se a hospedagem apresentar um endereço compartilhado, configure no provedor a identificação confiável do cliente e limites adicionais na borda. Verifique o volume de logins da escola. Evite confiar diretamente em cabeçalhos fornecidos pelo navegador.
 - HSTS começa com uma hora, sem incluir subdomínios nem solicitar preload. Os avisos W005 e W021 são esperados. Avalie essas opções somente após confirmar HTTPS permanente nos domínios afetados.

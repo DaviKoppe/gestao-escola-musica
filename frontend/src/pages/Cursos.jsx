@@ -20,8 +20,9 @@ function Cursos(){
     const [termoPesquisa, setTermoPesquisa] = useState("");
 
     useEffect(() => {
-        api.get("/api/cursos")
+        api.get("/api/cursos/")
             .then((response) => setCursos(response.data))
+            .catch(() => console.error("Erro ao buscar cursos."))
     }, []);
 
     function criarCurso() {
@@ -40,9 +41,7 @@ function Cursos(){
                 setNomeCurso("");
                 setModalAberto(false);
             })
-            .catch((error) => {
-                console.log("Erro ao criar curso:", error);
-            });
+            .catch(() => console.error("Erro ao criar curso."));
     }
 
     const cursosFiltrados = cursos.filter((curso) =>

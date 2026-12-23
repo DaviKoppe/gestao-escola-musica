@@ -10,10 +10,14 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
-from pathlib import Path
 import os
+from pathlib import Path
+
 from django.core.exceptions import ImproperlyConfigured
+from django.http.request import split_domain_port
 from dotenv import load_dotenv
+from psycopg import ProgrammingError
+from psycopg.conninfo import conninfo_to_dict
 
 load_dotenv()
 
@@ -35,13 +39,15 @@ PRODUCAO = AMBIENTE == "production"
 DEBUG = not PRODUCAO and os.getenv("DEBUG", "False").lower() == "true"
 
 ALLOWED_HOSTS = [host.strip() for host in os.getenv(
-    "ALLOWED_HOSTS", "" if PRODUCAO else "localhost,127.0.0.1"
+    "ALLOWED_HOSTS", os.getenv("RENDER_EXTERNAL_HOSTNAME", "") if PRODUCAO else "localhost,127.0.0.1"
 ).split(",") if host.strip()]
 if not SECRET_KEY or (PRODUCAO and (
     len(SECRET_KEY) < 50 or len(set(SECRET_KEY)) < 5 or SECRET_KEY.startswith("django-insecure-")
 )):
     raise ImproperlyConfigured("Configure uma SECRET_KEY segura.")
-if PRODUCAO and (not ALLOWED_HOSTS or any("*" in host or host.startswith(".") for host in ALLOWED_HOSTS)):
+if PRODUCAO and (not ALLOWED_HOSTS or any(
+    host.startswith(".") or split_domain_port(host) != (host, "") for host in ALLOWED_HOSTS
+)):
     raise ImproperlyConfigured("Informe os hosts exatos de produção.")
 
 
@@ -73,7 +79,8 @@ MIDDLEWARE = [
 ]
 
 CORS_ALLOWED_ORIGINS = []
-CSRF_TRUSTED_ORIGINS = []
+CSRF_TRUSTED_ORIGINS = [f"https://{host}" for host in ALLOWED_HOSTS] if PRODUCAO else []
+SESSION_ENGINE = 'django.contrib.sessions.backends.db'
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = CSRF_COOKIE_SAMESITE = 'Lax'
 SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = PRODUCAO
@@ -82,13 +89,30 @@ SECURE_HSTS_SECONDS = 3600 if PRODUCAO else 0
 if PRODUCAO and os.getenv("TRUST_PROXY_HTTPS") == "1":
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
+if PRODUCAO:
+    # A sonda interna verifica o banco em vez de receber um redirecionamento.
+    SECURE_REDIRECT_EXEMPT = [r"^healthz$"]
+    # CommonMiddleware valida Host também antes de servir arquivos públicos.
+    MIDDLEWARE.insert(MIDDLEWARE.index('django.middleware.common.CommonMiddleware') + 1,
+                      'whitenoise.middleware.WhiteNoiseMiddleware')
+    WHITENOISE_ROOT = BASE_DIR / 'ui'
+    WHITENOISE_ALLOW_ALL_ORIGINS = False
+    # Não enviar URLs, dados da requisição ou exceções do banco ao log do serviço.
+    LOGGING = {
+        "version": 1,
+        "disable_existing_loggers": False,
+        "formatters": {"resumo": {"()": "config.logs.Resumo"}},
+        "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "resumo"}},
+        "loggers": {"django": {"handlers": ["console"], "level": "WARNING", "propagate": False}},
+    }
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["core.access.Sessao"],
     "DEFAULT_PERMISSION_CLASSES": ["core.access.Gestao"],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
 }
 
-ROOT_URLCONF = 'config.urls'
+ROOT_URLCONF = 'config.hosted' if PRODUCAO else 'config.urls'
 
 TEMPLATES = [
     {
@@ -121,6 +145,23 @@ DATABASES = {
         "PORT": os.getenv("DB_PORT"),
     }
 }
+
+if os.getenv("DATABASE_URL"):
+    try:
+        db = conninfo_to_dict(os.environ["DATABASE_URL"])
+        DATABASES["default"].update(
+            NAME=db["dbname"], USER=db["user"], PASSWORD=db["password"],
+            HOST=db["host"], PORT=db.get("port", "5432"),
+            OPTIONS={"sslmode": db.get("sslmode", "require" if PRODUCAO else "prefer"),
+                     "connect_timeout": 4},
+        )
+    except (ProgrammingError, KeyError, ValueError):
+        raise ImproperlyConfigured("DATABASE_URL inválida ou incompleta.") from None
+    if PRODUCAO and DATABASES["default"]["OPTIONS"]["sslmode"] not in ("require", "verify-ca", "verify-full"):
+        raise ImproperlyConfigured("DATABASE_URL deve exigir TLS.")
+    del db
+elif PRODUCAO and os.getenv("RENDER_EXTERNAL_HOSTNAME"):
+    raise ImproperlyConfigured("Configure DATABASE_URL no Render.")
 
 
 # Password validation

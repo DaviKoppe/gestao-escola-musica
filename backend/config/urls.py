@@ -1,17 +1,38 @@
-from django.contrib import admin
-from django.urls import path
 from core import accounts
-
 from core.views import (
-    AuditoriaPagamentoViewSet, efetivar_aluno_api, previa_mensalidades_api,
-    registrar_pagamento_api, lista_mensalidades, editar_aluno, lista_cursos,
-    lista_dados, lista_professores, editar_professor, dashboard_api, AulaViewSet,
-    HorarioProfessorViewSet, ExcecaoDisponibilidadeViewSet, disponibilidade_professor,
-    RecorrenciaAulaViewSet, gerar_aulas_recorrentes_api, previa_recorrencias_api, TurmaViewSet, FrequenciaAulaViewSet,
-    configuracao_financeira_api, gerar_mensalidades_api, detalhe_mensalidade_api,
-    remover_juros_api, multas_mensalidade_api, detalhe_multa_api, PagamentoViewSet,
+    AuditoriaPagamentoViewSet,
+    AulaViewSet,
+    ExcecaoDisponibilidadeViewSet,
+    FrequenciaAulaViewSet,
+    HorarioProfessorViewSet,
+    PagamentoViewSet,
+    RecorrenciaAulaViewSet,
+    TurmaViewSet,
+    configuracao_financeira_api,
+    dashboard_api,
+    detalhe_mensalidade_api,
+    detalhe_multa_api,
+    disponibilidade_professor,
+    editar_aluno,
+    editar_professor,
+    efetivar_aluno_api,
+    gerar_aulas_recorrentes_api,
+    gerar_mensalidades_api,
+    lista_cursos,
+    lista_dados,
+    lista_mensalidades,
+    lista_professores,
+    multas_mensalidade_api,
+    previa_mensalidades_api,
+    previa_recorrencias_api,
+    registrar_pagamento_api,
+    remover_juros_api,
 )
-
+from django.contrib import admin
+from django.db import DatabaseError, connection
+from django.http import HttpResponse
+from django.urls import path
+from django.views.decorators.http import require_safe
 from rest_framework.routers import DefaultRouter
 
 router = DefaultRouter()
@@ -44,7 +65,19 @@ router.register(
     basename="excecao-disponibilidade",
 )
 
+
+@require_safe
+def health(request):
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+    except DatabaseError:
+        return HttpResponse(status=503)
+    return HttpResponse(status=204)
+
+
 urlpatterns = [
+    path("healthz", health),
     path("admin/", admin.site.urls),
 
     path("api/auth/csrf/", accounts.csrf, name="csrf"),

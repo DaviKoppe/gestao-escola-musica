@@ -1,1 +1,2 @@
 *.txt text
+*.sh text eol=lf

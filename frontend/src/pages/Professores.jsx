@@ -25,14 +25,14 @@ function Professores() {
         const controller = new AbortController()
         api.get("/api/professores/", { params: { ativo: ativos }, signal: controller.signal })
             .then(({ data }) => { if (!controller.signal.aborted) setProfessores(data) })
-            .catch(error => { if (!controller.signal.aborted) console.error("Erro ao buscar professores:", error) })
+            .catch(() => { if (!controller.signal.aborted) console.error("Erro ao buscar professores.") })
         return () => controller.abort()
     }, [ativos])
 
     useEffect(() => {
         api.get("/api/cursos/")
             .then((response) => setCursos(response.data))
-            .catch((error) => console.log("Erro ao buscar cursos:", error))
+            .catch(() => console.error("Erro ao buscar cursos."))
     }, [])
 
     function abrirModalNovoProfessor() {
@@ -52,7 +52,7 @@ function Professores() {
                 setProfessor(new Professor())
                 setModalAberto(false)
             })
-            .catch((error) => console.log("Erro ao criar professor:", error))
+            .catch(() => console.error("Erro ao criar professor."))
     }
 
     function iniciarEdicaoProfessor(id) {
@@ -82,7 +82,7 @@ function Professores() {
                 setProfessor(new Professor())
                 setModalAberto(false)
             })
-            .catch((error) => console.log("Erro ao editar professor:", error))
+            .catch(() => console.error("Erro ao editar professor."))
     }
 
     function excluirProfessor(id) {
@@ -90,7 +90,7 @@ function Professores() {
             .then(() => {
                 setProfessores((atuais) => atuais.filter((p) => p.id !== id))
             })
-            .catch((error) => console.log("Erro ao excluir professor:", error))
+            .catch(() => console.error("Erro ao excluir professor."))
     }
 
     function obterNomesCursos(cursosDoProfessor) {
