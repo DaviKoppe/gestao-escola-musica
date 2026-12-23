@@ -37,7 +37,7 @@ export default function Aulas() {
     const [grade, setGrade] = useState(() => !mes && !params.has("pendentes") && !params.has("experimentais")
         && !params.has("dia") && !window.matchMedia("(max-width: 680px)").matches)
     const [inicio, setInicio] = useState(segunda(hoje()))
-    const [selecionada, setSelecionada] = useState(null)
+    const [selecionada, setSelecionada] = useState(() => Number(params.get("aula")) || null)
     const [sugestao, setSugestao] = useState(null)
     const [edicao, setEdicao] = useState(gestao && params.get("acao") === "nova" ? {} : null)
     const [f, setFiltros] = useState({ aluno: params.get("aluno"),

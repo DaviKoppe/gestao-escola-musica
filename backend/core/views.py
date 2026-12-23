@@ -838,6 +838,9 @@ class AulaViewSet(AgendaViewSet):
     pagination_class = AulaPaginacao
 
     def perform_create(self, serializer):
+        if (serializer.validated_data['data'] < timezone.localdate()
+                and self.request.data.get('confirmar_retroativo') is not True):
+            raise ValidationError({'confirmar_retroativo': 'Confirme o agendamento retroativo.'})
         aula = serializer.save()
         if 'repeticao' in self.request.data:
             vincular_serie(aula, self.request.data['repeticao'])

@@ -71,10 +71,12 @@ export default function Agendamento({ estado, atual = {}, serie = false, sugesta
             if (remarcando) {
                 executar(() => api.patch("/aulas/" + atual.id + "/", horario), "Aula remarcada.", fechar)
             } else {
+                const retroativo = data < hoje()
+                if (retroativo && !window.confirm("Você está cadastrando uma aula em uma data que já passou. Deseja confirmar o agendamento retroativo?")) return
                 const repeticao = repetir && tipo === "regular" ? configuracao(campos) : undefined
                 if (repeticao && !window.confirm("Vincular esta aula à série semanal? As demais datas dependem da geração mensal.")) return
                 executar(() => api.post("/aulas/", { ...destinoApi, ...horario, professor, curso, tipo, repeticao,
-                    observacoes: campos.observacoes }), repeticao ?
+                    confirmar_retroativo: retroativo, observacoes: campos.observacoes }), repeticao ?
                     "Aula inicial agendada. Consulte a prévia para gerar as demais datas." : "Aula agendada.", fechar)
             }
         }
@@ -116,7 +118,7 @@ export default function Agendamento({ estado, atual = {}, serie = false, sugesta
             <label>Início da vigência<input required name="data_inicio" type="date" defaultValue={atual.data_inicio} /></label>
             <label>Fim opcional<input type="date" name="data_fim" defaultValue={atual.data_fim ?? ""} /></label>
         </div> : <div className="grade">
-            <label>Data da aula<input required type="date" min={hoje()} value={data} onChange={e => setData(e.target.value)} /></label>
+            <label>Data da aula<input required type="date" min={remarcando ? hoje() : undefined} value={data} onChange={e => setData(e.target.value)} /></label>
             {professor && data ? <Vagas key={consulta} consulta={consulta} data={data} preferida={selecionada?.hora_inicio}
                 aoEscolher={vaga => setEscolha({ consulta, vaga })} /> : <p>Escolha o professor ou a turma e uma data.</p>}
             {!remarcando && <label>Observações<input name="observacoes" /></label>}

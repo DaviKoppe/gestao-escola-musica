@@ -64,7 +64,7 @@ def validar_vinculo(professor, curso, aluno=None, turma=None, aula=None):
     return {aluno.pk} if aluno else set()
 
 
-def validar_intervalo(professor, dia, inicio, tipo, horario, alunos, excluir=None):
+def validar_intervalo(professor, dia, inicio, tipo, horario, alunos, excluir=None, *, ocupacoes=None):
     if dia.weekday() == 6:
         raise ValidationError('A escola não funciona aos domingos.')
     if not professor.ativo:
@@ -79,8 +79,8 @@ def validar_intervalo(professor, dia, inicio, tipo, horario, alunos, excluir=Non
     excecoes = ExcecaoDisponibilidade.objects.filter(professor=professor, data=dia)
     erros = []
     bloqueios = excecoes.filter(tipo='bloqueio', hora_inicio__lt=fim, hora_fim__gt=inicio)
-    if ids := list(bloqueios.values_list('pk', flat=True)):
-        erros.append(f'O professor possui bloqueio nesse intervalo: {ids}.')
+    if bloqueios.exists():
+        erros.append('O professor possui bloqueio nesse intervalo.')
     if not horario and not excecoes.filter(tipo='extra', hora_inicio__lte=inicio, hora_fim__gte=fim).exists():
         erros.append('Cadastre uma disponibilidade extraordinária para esse intervalo.')
     conflitos = Aula.objects.filter(data=dia, hora_inicio__lt=fim, hora_fim__gt=inicio).exclude(
@@ -88,8 +88,18 @@ def validar_intervalo(professor, dia, inicio, tipo, horario, alunos, excluir=Non
     ).exclude(pk=excluir).filter(
         Q(professor=professor) | Q(aluno_id__in=alunos) | Q(frequencias__aluno_id__in=alunos)
     )
-    if ids := list(conflitos.order_by('pk').values_list('pk', flat=True).distinct()):
-        erros.append(f'O aluno ou o professor já possui uma aula nesse intervalo: {ids}.')
+    if ocupacoes is not None:
+        conflitos = conflitos.select_related('professor', 'curso', 'aluno', 'turma').prefetch_related('frequencias')
+    for aula in conflitos.order_by('pk').distinct():
+        motivos = []
+        if aula.professor_id == professor.pk:
+            motivos.append('Professor')
+        if aula.aluno_id in alunos or any(f.aluno_id in alunos for f in aula.frequencias.all()):
+            motivos.append('Participante')
+        motivo = ' e '.join(motivos)
+        erros.extend(f'{parte} já possui uma aula nesse intervalo.' for parte in motivos)
+        if ocupacoes is not None:
+            ocupacoes.append((aula, motivo))
     if erros:
         raise ValidationError(erros)
     return fim

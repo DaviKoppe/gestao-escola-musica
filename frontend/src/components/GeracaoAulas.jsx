@@ -41,8 +41,16 @@ export default function Geracao({ inicial, atualizar, serie }) {
             <p>{mes} · {plano.aulas_ja_existentes} já existentes · {plano.aulas_previstas} previstas</p>
             {!plano.pode_gerar && <div role="alert">
                 <strong>Geração bloqueada. Resolva os conflitos e consulte novamente.</strong>
-                <p>Se a aula inicial já foi agendada separadamente, abra seus detalhes na agenda e escolha “Configurar recorrência semanal” para vinculá-la à série correspondente.</p>
-                {plano.conflitos.map((c, i) => <p key={i}>Série #{c.recorrencia} · {c.data && dataBR(c.data)} · {mensagem(c.erro)}</p>)}
+                {plano.conflitos.map((c, i) => <section key={i} className="mt-3">
+                    <strong>{[c.data && dataBR(c.data), c.hora_inicio && hora(c.hora_inicio),
+                        c.nome, c.curso, c.professor].filter(Boolean).join(" · ")}</strong>
+                    <p>{mensagem(c.erro)}</p>
+                    {c.aulas?.map(a => <div key={a.id}>
+                        <p>{a.motivo} · {hora(a.inicio)}–{hora(a.fim)} · {a.nome} · {a.curso} · Prof. {a.professor} · {a.status}</p>
+                        <Link reloadDocument to={"/aulas?dia=" + c.data + "&aula=" + a.id}>Ver detalhes da aula</Link>
+                        {a.vinculavel && <p>Nos detalhes, escolha “Configurar recorrência semanal” para vincular esta aula avulsa à série.</p>}
+                    </div>)}
+                </section>)}
             </div>}
             {serie && plano.ocorrencias && <strong>Série #{serie} · {plano.ocorrencias.filter(o => o.recorrencia === serie).length} previstas, ainda não agendadas</strong>}
             {plano.ocorrencias && <ul className="max-h-64 overflow-auto">

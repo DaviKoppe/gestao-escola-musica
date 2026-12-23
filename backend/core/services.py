@@ -233,20 +233,36 @@ def gerar_aulas_recorrentes(mes_referencia, *, previa=False):
             if dia in origens:
                 existentes += 1
                 continue
-            referencia = {'recorrencia': serie.pk, 'data': dia.isoformat()}
+            referencia = {
+                'recorrencia': serie.pk, 'data': dia.isoformat(), 'hora_inicio': horario.horario.isoformat(),
+                'nome': (serie.aluno or serie.turma).nome, 'professor': horario.professor.nome,
+                'curso': (serie.aluno or serie.turma).curso.nome,
+            }
             for outra, participantes in propostas.setdefault(dia, []):
                 if academico.simultaneos(horario.horario, outra.horario.horario) and (
                     horario.professor_id == outra.horario.professor_id or alunos & participantes
                 ):
-                    conflitos.append({**referencia, 'erro': f'Conflito com recorrência {outra.pk}.'})
+                    conflitos.append({**referencia, 'erro': f'Conflito com a série de {(outra.aluno or outra.turma).nome} às {outra.horario.horario:%H:%M} com {outra.horario.professor.nome}.'})
             propostas[dia].append((serie, alunos))
-            serializer = AulaSerializer(data={
+            ocupacoes = []
+            serializer = AulaSerializer(context={'ocupacoes': ocupacoes}, data={
                 'aluno': serie.aluno_id, 'turma': serie.turma_id, 'professor': horario.professor_id,
                 'curso': (serie.aluno or serie.turma).curso_id, 'horario': horario.pk,
                 'data': dia.isoformat(), 'hora_inicio': horario.horario.isoformat(),
             })
             if not serializer.is_valid():
-                conflitos.append({**referencia, 'erro': serializer.errors})
+                aulas = [{
+                    'id': a.pk, 'inicio': a.hora_inicio.isoformat(), 'fim': a.hora_fim.isoformat(),
+                    'professor': a.professor.nome, 'nome': (a.aluno or a.turma).nome,
+                    'curso': a.curso.nome, 'motivo': motivo, 'status': a.status,
+                    'vinculavel': (
+                        a.status == 'agendada' and a.tipo == 'regular' and not a.recorrencia_id
+                        and not a.data_original and a.horario_id == horario.pk and a.hora_inicio == horario.horario
+                        and a.aluno_id == serie.aluno_id and a.turma_id == serie.turma_id
+                        and a.curso_id == (serie.aluno or serie.turma).curso_id
+                    ),
+                } for a, motivo in ocupacoes]
+                conflitos.append({**referencia, 'erro': serializer.errors, 'aulas': aulas})
             else:
                 plano.append((serializer, serie, indice == 4))
     detalhes = {}

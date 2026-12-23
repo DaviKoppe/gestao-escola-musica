@@ -477,6 +477,7 @@ class TurmaAulaTests(TesteAutenticado):
         self.turma = Turma.objects.create(nome='Violão coletivo', curso=self.curso, horario=self.horario)
         self.turma.alunos.set(self.alunos[:2])
         self.payload = {
+            'confirmar_retroativo': True,
             'turma': self.turma.pk, 'professor': self.professor.pk,
             'curso': self.curso.pk, 'horario': self.horario.pk,
             'data': '2026-11-02', 'hora_inicio': '14:00',

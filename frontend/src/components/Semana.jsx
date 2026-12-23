@@ -100,7 +100,7 @@ export default function Semana({ datas, professor, aulas, dados, abrir, agendar 
                         const nome = a.id ? a.turma_nome || a.aluno_nome : "Disponível"
                         const periodo = hora(a.hora_inicio) + "–" + hora(a.hora_fim)
                         const info = [a.status, (a.recorrencia || a.recorrente) && "Recorrente", a.cortesia && "Cortesia"].filter(Boolean).join(" · ")
-                        return <button key={a.id || a.hora_inicio} type="button" disabled={!a.id && (!agendar || d < hoje())}
+                        return <button key={a.id || a.hora_inicio} type="button" disabled={!a.id && !agendar}
                             className={"bloco " + classe + " " + (a.status || "")}
                             style={{ top: (ini - inicio * 60) * escala, height: (final - ini) * escala,
                                 left: coluna * largura + "%", width: largura + "%" }}

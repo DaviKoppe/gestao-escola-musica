@@ -530,7 +530,7 @@ class AulaSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'turma': 'A turma deve utilizar seu horário cadastrado.'})
         participantes = academico.validar_vinculo(professor, curso, aluno, turma, atual)
         academico.validar_intervalo(professor, data_aula, inicio, tipo, horario, participantes,
-                                     atual.pk if atual else None)
+                                     atual.pk if atual else None, ocupacoes=self.context.get("ocupacoes"))
         return data
 
     def update(self, instance, validated_data):

@@ -38,7 +38,7 @@ class Escola:
         self.outro = self.horario(self.q, time(9, 30))
         self.t = Turma.objects.create(nome='Dupla', curso=self.curso, horario=self.h)
         self.t.alunos.add(self.a, self.b)
-        self.dados = dict(aluno=self.a.pk, curso=self.curso.pk, professor=self.p.pk,
+        self.dados = dict(confirmar_retroativo=True, aluno=self.a.pk, curso=self.curso.pk, professor=self.p.pk,
                           data='2026-11-02', hora_inicio='09:00', horario=self.h.pk)
         self.coletiva = dict(self.dados, aluno=None, turma=self.t.pk)
         self.segunda = dict(self.dados, professor=self.q.pk, horario=self.outro.pk, hora_inicio='09:30')
@@ -64,6 +64,45 @@ class Escola:
 
 
 class AgendaTests(Escola, APITestCase):
+    def test_retroativo_exige_confirmacao_booleana(self):
+        dados = self.dados.copy()
+        dados.pop('confirmar_retroativo')
+        for extra in ({}, {'confirmar_retroativo': False}, {'confirmar_retroativo': 'false'}):
+            r = self.client.post('/aulas/', {**dados, **extra}, format='json')
+            self.assertEqual(r.status_code, 400)
+            self.assertIn('confirmar_retroativo', r.data)
+        self.assertFalse(Aula.objects.exists())
+
+    def test_retroativo_preserva_data_status_e_conflitos(self):
+        aula = self.criar(self.coletiva)
+        self.assertEqual((aula.data, aula.status), (date(2026, 11, 2), 'agendada'))
+        self.assertFalse(aula.frequencias.filter(status='presente').exists())
+        r = self.client.post('/aulas/', self.segunda, format='json')
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('Participante', str(r.data))
+        self.docente()
+        r = self.client.post('/aulas/', dict(self.dados, data='2026-11-09'), format='json')
+        self.assertEqual(r.status_code, 403)
+
+    def test_integrada_individual_e_conflito_de_outra_serie(self):
+        inicial = self.criar(repeticao={'data_inicio': self.dados['data'], 'data_fim': None})
+        self.assertEqual(inicial.data_original, inicial.data)
+        self.assertIsNotNone(inicial.recorrencia_id)
+        self.assertEqual(self.client.get(PREVIA, MES).data['aulas_ja_existentes'], 1)
+        outra = self.criar(self.segunda, aluno=self.b.pk)
+        self.recorrencia(aluno=self.b.pk, horario=self.outro.pk)
+        conflitos = self.client.get(PREVIA, MES).data['conflitos']
+        self.assertEqual(len(conflitos), 1)
+        detalhe = conflitos[0]['aulas'][0]
+        self.assertEqual(detalhe['id'], outra.pk)
+        self.assertTrue(detalhe['vinculavel'])
+        self.assertEqual(self.client.post(GERAR, MES).data['conflitos'], conflitos)
+        self.assertEqual(Aula.objects.count(), 2)
+        self.client.patch(f'/aulas/{outra.pk}/', {'status': 'realizada'})
+        detalhe = self.client.get(PREVIA, MES).data['conflitos'][0]['aulas'][0]
+        self.assertFalse(detalhe['vinculavel'])
+
+
     def test_serie_separada_nao_gera_nem_associa_aula_avulsa(self):
         inicial = self.criar(self.coletiva)
         serie = self.recorrencia(aluno=None, turma=self.t.pk)

@@ -55,3 +55,15 @@ Na prévia, confira os conflitos e a quantidade de ocorrências previstas. Confi
 Cada gravação da agenda adquire um bloqueio consultivo transacional do PostgreSQL antes de validar. Há uma fila de gravações para a escola, inclusive durante a geração mensal. As consultas de disponibilidade não reservam vagas. Use a API nos processos de escrita. SQL direto e operações em massa do ORM podem ignorar as validações da aplicação.
 
 Para repetir apenas os testes acadêmicos, execute `python manage.py test core.test_academico` em `backend` com PostgreSQL e permissão para criar banco de testes.
+
+## Agendamento retroativo e conflitos na geração mensal
+
+Para cadastrar uma aula anterior ao dia local da escola, confirme o aviso na agenda. A API exige o booleano `confirmar_retroativo` igual a `true` no JSON de criação em `POST /aulas/`. A aula permanece agendada, com frequência pendente. A confirmação não dispensa as validações normais.
+
+A prévia considera todas as séries ativas na competência. Confira a data original nos detalhes da aula recorrente. Uma aula avulsa no mesmo horário não comprova que ela pertence à série.
+
+- Para uma avulsa regular agendada compatível, abra **Ver detalhes da aula**, escolha **Configurar recorrência semanal** e confira a série antes de confirmar.
+- Se a avulsa já foi realizada, preserve o registro e as frequências. Quando a série ainda não tem aulas vinculadas e deve começar depois dessa aula, edite o início da vigência em **Recorrências** para a primeira data realmente prevista. Confira a contagem de cortesias antes de gerar.
+- Se já houver ocorrências vinculadas, remarcações ou dúvida sobre a origem, solicite revisão do histórico pela coordenação. Não cancele aulas realizadas para liberar a geração. Se a programação mudou, encerre a série e configure somente as datas futuras necessárias, conferindo as aulas já reservadas.
+
+Consulte a prévia novamente. Qualquer conflito bloqueia a geração de todo o mês.
